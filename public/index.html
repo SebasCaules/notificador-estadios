@@ -1,55 +1,138 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Eventos del Estadio Monumental — calendario</title>
-  <style>
-    body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #222; }
-    h1 { font-size: 2.5rem; line-height: 1.15; margin: 0 0 1rem; }
-    h2 { font-size: 1.5rem; line-height: 1.25; margin: 2.5rem 0 0.5rem; }
-    h3 { font-size: 1.125rem; margin: 1.5rem 0 0.25rem; }
-    code { background: #f2f2f2; padding: 0.1rem 0.3rem; border-radius: 3px; word-break: break-all; }
-    .aviso { border: 1px solid #e6b8b2; border-radius: 6px; padding: 0.75rem 1rem; background: #fbeeee; margin-top: 2rem; }
-    footer { margin-top: 2rem; font-size: 0.9rem; color: #555; }
-  </style>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+	<meta name="referrer" content="no-referrer">
+	<meta name="description" content="Próximos partidos y recitales en el Estadio Monumental de Buenos Aires. Calendario no oficial.">
+	<meta name="color-scheme" content="light dark">
+	<meta name="theme-color" content="#0d1913">
+	<title>Próximo evento en el Estadio Monumental</title>
+	<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1913'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%23f2c94c' stroke-width='2.5'/%3E%3Cpath d='M16 3v26' stroke='%23f2c94c' stroke-width='2.5'/%3E%3C/svg%3E">
+	<link rel="stylesheet" href="estilos.css">
+	<script type="module" src="calendario.js"></script>
 </head>
 <body>
-  <h1>Eventos del Estadio Monumental</h1>
+	<a class="saltar" href="#agenda">Ir a la agenda</a>
 
-  <p>
-    Calendario con los partidos y recitales programados en el Estadio Monumental
-    (River Plate, Buenos Aires). Se actualiza una vez por día de forma automática.
-  </p>
+	<header class="escena">
+		<svg class="cancha" viewBox="0 0 600 400" aria-hidden="true" focusable="false">
+			<g fill="none" stroke="currentColor" stroke-width="2">
+				<rect x="20" y="20" width="560" height="360"/><path d="M300 20v360"/>
+				<circle cx="300" cy="200" r="70"/>
+				<rect x="470" y="105" width="110" height="190"/><path d="M470 160a50 50 0 0 0 0 80"/>
+				<rect x="20" y="105" width="110" height="190"/><path d="M130 160a50 50 0 0 1 0 80"/>
+			</g>
+		</svg>
 
-  <p><a href="monumental.ics">Descargar el calendario (monumental.ics)</a></p>
+		<div class="barra">
+			<h1 class="marca">
+				<svg class="marca-icono" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="5.5"/><path d="M12 2v20"/></svg>
+				Monumental <span>eventos</span>
+			</h1>
+			<p class="muesca" id="muesca" role="status" data-tono="cargando">
+				<span class="muesca-punto" aria-hidden="true"></span>
+				<span id="muesca-texto">Cargando</span>
+			</p>
+		</div>
 
-  <h2>Cómo suscribirse</h2>
-  <p>Al suscribirse, el calendario se mantiene al día sin volver a descargarlo. La dirección es:</p>
-  <p><code>https://sebascaules.github.io/notificador-estadios/monumental.ics</code></p>
+		<section class="boleto" id="proximo" aria-labelledby="proximo-etq" aria-busy="true">
+			<div class="talon" id="talon" aria-hidden="true">
+				<span class="esq esq-num"></span>
+			</div>
+			<div class="boleto-info">
+				<div class="boleto-cabeza">
+					<p class="boleto-etq" id="proximo-etq">Próximo evento</p>
+					<span class="cuenta" id="cuenta"></span>
+				</div>
+				<div id="proximo-cuerpo">
+					<span class="esq esq-titulo"></span>
+					<span class="esq esq-titulo esq-corta"></span>
+					<span class="esq esq-linea"></span>
+					<span class="esq esq-linea esq-corta"></span>
+				</div>
+			</div>
+			<div class="boleto-acciones" id="proximo-acciones">
+				<span class="esq esq-boton"></span>
+				<span class="esq esq-boton"></span>
+				<span class="esq esq-boton esq-ancha"></span>
+			</div>
+		</section>
 
-  <h3>Google Calendar</h3>
-  <ol>
-    <li>Abra Google Calendar en una computadora.</li>
-    <li>En el panel izquierdo, junto a «Otros calendarios», haga clic en «+» y elija «Desde URL».</li>
-    <li>Pegue la dirección de arriba y haga clic en «Agregar calendario».</li>
-  </ol>
-  <p>Google Calendar puede demorar varias horas en reflejar los cambios.</p>
+		<noscript>
+			<p class="sin-js">Para ver los eventos active JavaScript o <a href="monumental.ics">descargue el calendario (.ics)</a>.</p>
+		</noscript>
 
-  <h3>Apple Calendar y otros</h3>
-  <p>
-    Use <a href="webcal://sebascaules.github.io/notificador-estadios/monumental.ics">este enlace de suscripción</a>
-    o agregue la dirección de arriba como calendario suscrito.
-  </p>
+		<div class="suscripcion">
+			<a class="boton boton-luz" href="https://calendar.google.com/calendar/render?cid=webcal%3A%2F%2Fsebascaules.github.io%2Fnotificador-estadios%2Fmonumental.ics" target="_blank" rel="noopener noreferrer">
+				<svg class="icono" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15m0 5v-5h5"/></svg>
+				<span>Agregar el calendario a Google Calendar</span>
+			</a>
+			<details class="otros">
+				<summary>Otros calendarios</summary>
+				<ul>
+					<li><a href="webcal://sebascaules.github.io/notificador-estadios/monumental.ics">Suscribirse (Apple, Outlook y otros)</a></li>
+					<li><a href="monumental.ics" download>Descargar .ics</a></li>
+				</ul>
+			</details>
+		</div>
+	</header>
 
-  <p class="aviso">
-    Los datos se recopilan automáticamente de fuentes públicas y pueden contener errores u omisiones.
-    Antes de ir, verifique la fecha y el horario en la fuente oficial del evento.
-  </p>
+	<main id="agenda" class="agenda" tabindex="-1">
+		<div class="agenda-cabeza">
+			<h2>Agenda</h2>
+			<div class="pestanas" role="tablist" aria-label="Vista de la agenda">
+				<button type="button" role="tab" id="tab-lista" aria-controls="panel-lista" aria-selected="true">Lista</button>
+				<button type="button" role="tab" id="tab-cal" aria-controls="panel-cal" aria-selected="false" tabindex="-1">Calendario</button>
+			</div>
+		</div>
 
-  <footer>
-    <p>Datos meteorológicos de <a href="https://open-meteo.com/">Open-Meteo.com</a> (CC BY 4.0).</p>
-    <p>Código fuente: <a href="https://github.com/SebasCaules/notificador-estadios">github.com/SebasCaules/notificador-estadios</a></p>
-  </footer>
+		<div class="agenda-cuerpo">
+			<section class="panel panel-cal" id="panel-cal" role="tabpanel" aria-labelledby="tab-cal" hidden>
+				<div class="cal-barra">
+					<div aria-live="polite" aria-atomic="true"><h3 class="cal-titulo" id="cal-titulo">&nbsp;</h3></div>
+					<div class="cal-nav">
+						<button type="button" class="boton-icono" id="mes-anterior" aria-label="Mes anterior">
+							<svg class="icono" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m14.5 6-6 6 6 6"/></svg>
+						</button>
+						<button type="button" class="boton-hoy" id="mes-hoy">Hoy</button>
+						<button type="button" class="boton-icono" id="mes-siguiente" aria-label="Mes siguiente">
+							<svg class="icono" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9.5 6 6 6-6 6"/></svg>
+						</button>
+					</div>
+				</div>
+				<ul class="leyenda" aria-label="Colores por tipo">
+					<li class="tipo-partido"><span class="punto" aria-hidden="true"></span>Partido</li>
+					<li class="tipo-recital"><span class="punto" aria-hidden="true"></span>Recital</li>
+					<li class="tipo-otro"><span class="punto" aria-hidden="true"></span>Otro</li>
+				</ul>
+				<p class="mes-vacio" id="mes-vacio" hidden></p>
+				<div class="cal">
+					<ul class="cal-semana" aria-hidden="true">
+						<li>Lun</li><li>Mar</li><li>Mié</li><li>Jue</li><li>Vie</li><li>Sáb</li><li>Dom</li>
+					</ul>
+					<ol class="cal-dias" id="cal-dias" role="list"></ol>
+				</div>
+				<div class="cal-dia" id="cal-dia" hidden></div>
+			</section>
+
+			<section class="panel panel-lista" id="panel-lista" role="tabpanel" aria-labelledby="tab-lista">
+				<div id="lista"><span class="esq esq-fila"></span><span class="esq esq-fila"></span><span class="esq esq-fila"></span></div>
+			</section>
+		</div>
+	</main>
+
+	<footer class="pie">
+		<p>Datos automáticos de fuentes públicas: confirme en la fuente oficial. Sitio no oficial.</p>
+		<p>Clima: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0) · <a href="https://github.com/SebasCaules/notificador-estadios">Código fuente</a></p>
+	</footer>
+
+	<dialog class="detalle" id="detalle" aria-labelledby="detalle-titulo">
+		<button type="button" class="boton-icono detalle-cerrar" id="detalle-cerrar" aria-label="Cerrar">
+			<svg class="icono" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg>
+		</button>
+		<div id="detalle-contenido"></div>
+	</dialog>
 </body>
 </html>

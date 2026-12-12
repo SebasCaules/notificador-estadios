@@ -1,6 +1,6 @@
 """Interfaz de línea de comandos: `uv run notificador <comando>`.
 
-Comandos: update, list, show, changes, sources, export-ics, notify-test.
+Comandos: update, list, show, changes, sources, export-ics, export-json, notify-test.
 La configuración sale de `.env` / variables de entorno (`config.Settings`) y de
 `venues.yaml`. Todas las fechas se muestran en hora de Buenos Aires.
 """
@@ -365,6 +365,33 @@ def export_ics(
     conn = db.conectar(settings.db_path)
     try:
         cantidad = exportar_ics(conn, venue, out, fechas.ahora_local())
+    finally:
+        conn.close()
+    console.print(
+        Text.assemble(
+            "Se exportaron ",
+            (str(cantidad), "bold"),
+            " eventos a ",
+            (str(out), "bold green"),
+        )
+    )
+
+
+@app.command("export-json")
+def export_json(
+    out: Path = typer.Option(
+        Path("public/eventos.json"), "--out", help="Archivo JSON de salida (se crea la carpeta)."
+    ),
+) -> None:
+    """Exporta los eventos al JSON que muestra la página publicada."""
+    from notificador.outputs.web import exportar_json
+
+    console = _consola()
+    settings = _settings(console)
+    venue = _venue(console)
+    conn = db.conectar(settings.db_path)
+    try:
+        cantidad = exportar_json(conn, venue, out, fechas.ahora_local())
     finally:
         conn.close()
     console.print(

@@ -8,7 +8,7 @@ dispara la tarea local, sin servidores propios, y publica el calendario en GitHu
 Repositorio: <https://github.com/SebasCaules/notificador-estadios>. Todo lo que se describe
 aquí está en `.github/workflows/actualizar.yml` (corrida diaria y publicación) y
 `.github/workflows/tests.yml` (tests en cada cambio). La página de inicio del sitio es
-`public/index.html`.
+`public/index.html`, que muestra el calendario a partir de `public/eventos.json`.
 
 Funciona en **modo combinado**: GitHub corre a diario y publica, y una tarea diaria en una Mac
 completa las dos fuentes que rechazan las IP de GitHub (AllAccess y ESPN) y las noticias.
@@ -41,10 +41,13 @@ mano») y cada vez que lo dispara la tarea local. Nunca hay dos corridas a la ve
    5. Comprueba las fuentes con
       `notificador sources --strict --max-horas "$MAX_HORAS_SIN_DATOS"`
       (`MAX_HORAS_SIN_DATOS: "96"`); su código cuenta solo si `update` terminó con 0.
-   6. Exporta `public/monumental.ics` y agrega al resumen de la corrida (la página de la
+   6. Exporta `public/monumental.ics` y `public/eventos.json` (los datos que muestra la
+      página) y agrega al resumen de la corrida (la página de la
       corrida en la pestaña **Actions**) la salida de `notificador list --days 365` y de
-      `notificador sources`. Este paso tolera que esos dos comandos fallen.
-   7. Prepara la carpeta `public/` (página de inicio y calendario) como artefacto de Pages.
+      `notificador sources`. Este paso tolera que `list` y `sources` fallen; si falla una
+      exportación, no se publica.
+   7. Prepara la carpeta `public/` (página de inicio, `eventos.json` y calendario) como
+      artefacto de Pages.
 
    El job expone un **código final**: el de `update` si no es 0; si es 0, el de
    `sources --strict --max-horas 96`. El job `actualizar` no falla por ese código.
@@ -273,7 +276,8 @@ fijan. Las del notificador están documentadas en `.env.example`.
   en **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 - Dirección del calendario:
   `https://sebascaules.github.io/notificador-estadios/monumental.ics`. La página de inicio
-  (`https://sebascaules.github.io/notificador-estadios/`) explica cómo suscribirse.
+  (`https://sebascaules.github.io/notificador-estadios/`) muestra el calendario, leído de
+  `eventos.json` (mismos eventos que el `.ics`), y ofrece los enlaces para suscribirse.
 - El `.ics` usa un `UID` estable por evento y `SEQUENCE`: un evento reprogramado se actualiza
   en el calendario en lugar de duplicarse. Los eventos sin hora confirmada aparecen como
   eventos de día completo; los que una noticia marcó como `posible_cambio`, como

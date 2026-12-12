@@ -14,7 +14,9 @@ de GitHub las completa una tarea diaria en una Mac (ver «Modo combinado»; deta
 
 ## Calendario público
 
-El calendario de eventos del Monumental se actualiza todos los días y está en:
+La página **<https://sebascaules.github.io/notificador-estadios/>** muestra el calendario de
+eventos para consultarlo sin descargar nada. Se actualiza todos los días, y el calendario para
+suscribirse está en:
 
 **`https://sebascaules.github.io/notificador-estadios/monumental.ics`**
 
@@ -98,6 +100,7 @@ Los comandos se corren desde la raíz del repositorio (ahí están `venues.yaml`
 | `uv run notificador changes` | Historial de cambios (por defecto, últimos 7 días) |
 | `uv run notificador sources` | Último resultado ejecutado de cada fuente (con `--strict`, código de salida) |
 | `uv run notificador export-ics` | Escribe el calendario `.ics` |
+| `uv run notificador export-json` | Escribe `public/eventos.json`, los datos que muestra la página |
 | `uv run notificador notify-test` | Prueba la configuración de Telegram |
 
 ### `update`
@@ -165,6 +168,7 @@ Todas las fechas se muestran en hora de Buenos Aires.
 ```sh
 uv run notificador export-ics                              # escribe public/monumental.ics
 uv run notificador export-ics --out ~/Desktop/monumental.ics
+uv run notificador export-json                             # escribe public/eventos.json
 uv run notificador notify-test
 ```
 
@@ -172,6 +176,9 @@ uv run notificador notify-test
   que al volver a importarlo o suscribirlo se actualiza en lugar de duplicarse. Los eventos
   sin hora confirmada van como eventos de día completo; los cancelados o suspendidos, con
   estado `CANCELLED`, y los que tienen un posible cambio, como `TENTATIVE`.
+- `eventos.json` tiene los mismos eventos que el `.ics` (desde 30 días atrás) y es lo que lee
+  la página publicada para mostrar el calendario. Solo lleva datos públicos de los eventos
+  (sin noticias, notificaciones ni datos de la corrida).
 - `notify-test` sin credenciales explica cómo configurarlas; con credenciales envía un mensaje
   de prueba.
 
@@ -342,6 +349,7 @@ src/notificador/
   watch/weather.py           pronóstico (Open-Meteo) y evaluación de riesgo
   outputs/console.py         resumen y tablas en la terminal (rich)
   outputs/ics.py             exportación iCalendar
+  outputs/web.py             exportación de eventos.json para la página
   outputs/telegram.py        envío por Telegram
 tests/
   fixtures/                  respuestas reales de cada fuente (solo en local, no se publican)
@@ -363,7 +371,7 @@ scripts/
   actualizar.yml             corrida diaria, rama estado y publicación en Pages
   tests.yml                  tests en cada push a main y en cada pull request
 data/                        base SQLite y caché HTTP (no se suben a git)
-public/                      página de Pages y calendario exportado
+public/                      página de Pages, calendario exportado y eventos.json
 ```
 
 ## Tests

@@ -13,6 +13,7 @@ dist/
 # No se publican: copias de páginas de terceros, salidas generadas y estado local
 tests/fixtures/
 public/*.ics
+public/eventos.json
 .workforce/
 .claude/
 .respaldo/

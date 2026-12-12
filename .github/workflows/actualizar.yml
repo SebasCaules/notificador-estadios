@@ -194,6 +194,7 @@ jobs:
       - name: Exportar el calendario y resumir
         run: |
           uv run --no-sync notificador export-ics --out public/monumental.ics
+          uv run --no-sync notificador export-json --out public/eventos.json
           {
             echo "## Próximos eventos (365 días)"
             echo

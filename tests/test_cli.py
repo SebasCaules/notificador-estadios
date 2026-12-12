@@ -647,6 +647,44 @@ def test_export_ics_ruta_por_defecto(entorno, venue, tmp_path):
     assert (tmp_path / "public" / "monumental.ics").exists()  # relativo al directorio actual
 
 
+# ------------------------------------------------------------------ export-json
+
+
+def test_export_json_crea_carpeta_y_archivo(entorno, venue, tmp_path):
+    import json
+
+    _poblar(entorno, venue)
+    destino = tmp_path / "publico" / "anidado" / "eventos.json"
+    r = runner.invoke(cli.app, ["export-json", "--out", str(destino)], env=ENV)
+    assert r.exit_code == 0, r.output
+    assert "Se exportaron 8 eventos" in r.output
+    texto = destino.read_text(encoding="utf-8")
+    assert texto.endswith("}\n")
+    datos = json.loads(texto)
+    assert datos["version"] == 1
+    assert datos["generado_en"] == "2026-12-12T02:00:00-03:00"
+    assert datos["calendario"] == {"ics": "monumental.ics"}
+    assert len(datos["eventos"]) == 8
+    assert datos["eventos"][0]["titulo"] == "River Plate vs Inter Miami CF"
+    ff = next(e for e in datos["eventos"] if e["titulo"].startswith("Foo Fighters"))
+    assert [f["id"] for f in ff["fuentes"]] == ["allaccess", "livenation"]
+    # La noticia cargada por _poblar no se publica.
+    assert TITULAR_REAL not in texto and LINK_REAL not in texto
+
+
+def test_export_json_ruta_por_defecto(entorno, venue, tmp_path):
+    _poblar(entorno, venue)
+    r = runner.invoke(cli.app, ["export-json"], env=ENV)
+    assert r.exit_code == 0, r.output
+    assert (tmp_path / "public" / "eventos.json").exists()  # relativo al directorio actual
+
+
+def test_export_json_aparece_en_la_ayuda():
+    r = runner.invoke(cli.app, ["--help"], env=ENV)
+    assert r.exit_code == 0, r.output
+    assert "export-json" in r.output
+
+
 # ------------------------------------------------------------------ notify-test
 
 

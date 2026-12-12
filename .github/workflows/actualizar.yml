@@ -1,0 +1,152 @@
+name: Actualizar calendario
+
+on:
+  schedule:
+    # 09:23 UTC = 06:23 de Buenos Aires.
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Correr todas las etapas aunque no haya pasado el intervalo"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: actualizar
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      codigo: ${{ steps.update.outputs.codigo }}
+    env:
+      COLUMNS: "140"
+      NO_COLOR: "1"
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Instalar dependencias
+        run: uv sync --frozen --no-dev
+
+      - name: Recuperar la base de la rama estado
+        run: |
+          mkdir -p data
+          if git fetch --depth=1 origin estado; then
+            git show FETCH_HEAD:notificador.db > data/notificador.db.tmp
+            mv data/notificador.db.tmp data/notificador.db
+            echo "Base recuperada de la rama estado."
+          else
+            echo "La rama estado todavía no existe: se empieza con una base vacía."
+          fi
+
+      - name: Actualizar eventos
+        id: update
+        env:
+          NEWS_ENABLED: "false"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COLUMNS: "140"
+          NO_COLOR: "1"
+          # Las corridas programadas no arrancan a la hora exacta: con un margen bajo los
+          # intervalos por defecto (24 h y 72 h), una demora del cron no hace saltar una etapa.
+          WATCH_INTERVAL_HOURS: "20"
+          FULL_INTERVAL_HOURS: "68"
+          FORZAR: ${{ inputs.force }}
+        run: |
+          argumentos=(update --strict)
+          if [ "${FORZAR:-false}" = "true" ]; then
+            argumentos+=(--force)
+          fi
+          codigo=0
+          uv run --no-sync notificador "${argumentos[@]}" || codigo=$?
+          echo "codigo=${codigo}" >> "$GITHUB_OUTPUT"
+          echo "La actualización terminó con código ${codigo}."
+
+      - name: Exportar el calendario y resumir
+        run: |
+          uv run --no-sync notificador export-ics --out public/monumental.ics
+          {
+            echo "## Próximos eventos (365 días)"
+            echo
+            echo '```'
+            uv run --no-sync notificador list --days 365 || echo "(no se pudo listar los eventos)"
+            echo '```'
+            echo
+            echo "## Estado de las fuentes"
+            echo
+            echo '```'
+            uv run --no-sync notificador sources || echo "(no se pudo leer el estado de las fuentes)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Guardar la base en la rama estado
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f data/notificador.db ]; then
+            echo "::warning::No hay base para guardar."
+            exit 0
+          fi
+          dir_estado="$(mktemp -d)"
+          cp data/notificador.db "$dir_estado/notificador.db"
+          echo "Rama de estado: base SQLite del notificador; cada corrida de Actions la reemplaza." > "$dir_estado/README.md"
+          cd "$dir_estado"
+          git init -q -b estado
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add notificador.db README.md
+          git commit -q -m "Estado de la corrida ${GITHUB_RUN_ID}"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/estado
+          echo "Base guardada en la rama estado."
+
+      - name: Preparar la página
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: public
+
+  publicar:
+    needs: actualizar
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publicar en GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  avisar:
+    needs: [actualizar, publicar]
+    if: always() && needs.actualizar.outputs.codigo != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Avisar del problema
+        env:
+          CODIGO: ${{ needs.actualizar.outputs.codigo }}
+        run: |
+          if [ "$CODIGO" = "3" ]; then
+            echo "::error title=Fuentes con problemas::La actualización terminó con código 3: alguna fuente quedó vacía o con error. El calendario y la base se publicaron igual; revise el resumen del job actualizar."
+          else
+            echo "::error title=Falló la corrida::La actualización falló (código ${CODIGO:-desconocido}). Revise el registro del job actualizar."
+          fi
+          exit 1

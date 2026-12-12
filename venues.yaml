@@ -1,0 +1,144 @@
+# Configuración de estadios. Un bloque por estadio; hoy solo el Monumental.
+# Las claves de venue de cada fuente (ids y slugs) se verificaron el 2026-12-12: ver docs/SOURCES.md.
+venues:
+  - id: monumental
+    nombre: Estadio Monumental (River Plate)
+    ciudad: Buenos Aires
+    pais: Argentina
+    lat: -34.5453
+    lon: -58.4498
+    tz: America/Argentina/Buenos_Aires
+
+    # Alias fuertes: identifican al estadio sin más contexto.
+    alias_fuertes:
+      - Estadio River Plate
+      - Estadio de River Plate
+      - Estadio Más Monumental
+      - Más Monumental
+      - Estadio Mâs Monumental
+      - Mâs Monumental
+      - Monumental de Núñez
+      - Estadio Monumental de River Plate
+      - Estadio Monumental Antonio Vespucio Liberti
+      - Antonio Vespucio Liberti
+    # Alias ambiguos: solo valen con una ciudad válida o en una fuente solo-Argentina.
+    alias_ambiguos:
+      - Estadio Monumental
+      - Monumental
+      - El Monumental
+      - Estadio River
+      - River Plate
+    ciudades_validas:
+      - Buenos Aires
+      - CABA
+      - Ciudad Autónoma de Buenos Aires
+      - Capital Federal
+      - Núñez
+      - Belgrano
+    # Si el texto contiene alguno de estos términos, nunca es este estadio.
+    excluir:
+      - Victoria
+      - Dellagiovanna
+      - Presidente Perón
+      - José Fierro
+      - Córdoba
+      - Tucumán
+      - Ate
+      - Lima
+      - Perú
+      - Chihuahua
+      - Santiago
+      - Chile
+      - Guayaquil
+      - Maturín
+      - Caracas
+      - Plaza de Toros
+
+    duracion_horas: {partido: 2.0, recital: 3.0, otro: 3.0}
+
+    dedup:
+      umbral_similitud: 80
+      tolerancia_dias: 0      # 0 = mismo día local; no fusiona noches consecutivas
+
+    noticias:
+      dias: 14
+      robots: exento          # feed RSS para lector personal; ver docs/SOURCES.md
+      terminos_venue: [River, Monumental]
+      keywords:
+        - suspendido
+        - suspende
+        - postergado
+        - posterga
+        - reprogramado
+        - reprograma
+        - nueva fecha
+        - cancelado
+        - cancela
+        - lluvia
+        - tormenta
+        - alerta meteorológica
+        - fuerza mayor
+        - a puertas cerradas
+        - clausura
+
+    clima_dias: 7
+    clima:
+      robots: exento          # API pública documentada
+      prob_precipitacion: 60  # % máximo en la ventana del evento
+      precipitacion_mm: 10.0  # suma en la ventana
+      rafagas_kmh: 60.0
+      codigos_tormenta: [95, 96, 97, 99]
+      horas_antes: 2
+      horas_despues: 4
+
+    # prioridad: número menor manda más cuando dos fuentes oficiales difieren.
+    fuentes:
+      - id: allaccess
+        confianza: oficial
+        prioridad: 10
+        params:
+          venue_slug: estadio-river
+          venue_id: 303
+          excluir_links: [vip-packages, estacionamiento]
+          excluir_nombres: [estacionamiento, parking]
+      - id: livenation
+        confianza: oficial
+        prioridad: 20
+        params: {location: Buenos Aires, venue_id: 1357897}
+      - id: df_entertainment
+        confianza: oficial
+        prioridad: 30
+        params: {venue_slug: estadio-river-plate}
+      - id: daleplay
+        # Deshabilitada el 2026-12-12: daleplay.la responde 403 con un desafío anti-bot de
+        # Cloudflare al cliente Python (con curl y el mismo User-Agent responde 200). No se
+        # elude. Sus shows en River se venden por AllAccess, que sí está cubierta. El parser
+        # sigue probado contra el fixture real: ver docs/SOURCES.md.
+        habilitada: false
+        confianza: oficial
+        prioridad: 40
+        params: {}
+      - id: indiehoy
+        confianza: secundaria
+        prioridad: 90
+        params: {lugar_slug: estadio-river-plate}
+      - id: river_oficial
+        confianza: oficial
+        prioridad: 10
+        params: {meses_adelante: 5}
+      - id: espn
+        confianza: oficial
+        prioridad: 20
+        params:
+          equipos:
+            - {id: 16, slug: river-plate}
+            - {id: 202, slug: argentina}
+      - id: thesportsdb
+        confianza: secundaria
+        prioridad: 80
+        params: {api_key: "123", equipos: [135171, 134509], venue_id: "28463"}
+      - id: api_football
+        habilitada: false     # no verificable sin cuenta: ver docs/ACCOUNTS.md
+        confianza: oficial
+        prioridad: 50
+        params: {}

@@ -1,0 +1,16 @@
+data/
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+dist/
+.DS_Store
+
+# No se publican: copias de páginas de terceros, salidas generadas y estado local
+tests/fixtures/
+public/*.ics
+.workforce/
+.claude/
+.respaldo/

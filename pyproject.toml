@@ -1,0 +1,39 @@
+[project]
+name = "notificador"
+version = "0.1.0"
+description = "Notificador de eventos en estadios (MVP: Estadio Monumental, River Plate)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.27",
+    "selectolax>=0.3.21",
+    "feedparser>=6.0.11",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "rapidfuzz>=3.9",
+    "typer>=0.12",
+    "rich>=13.7",
+    "ics>=0.7.2",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Solo si alguna fuente futura no se puede leer con httpx. Hoy ninguna lo necesita.
+js = ["playwright>=1.45"]
+
+[project.scripts]
+notificador = "notificador.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/notificador"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

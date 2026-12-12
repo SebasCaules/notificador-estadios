@@ -113,6 +113,7 @@ class SourceResult(BaseModel):
     items: list[RawItem] = Field(default_factory=list)  # solo los del estadio
     total_parseados: int = 0  # ítems leídos antes de filtrar por estadio
     error: str | None = None
+    detalle: str | None = None  # aclaración para la consola (p. ej. por qué se omitió)
     duracion_s: float = 0.0
     requests: int = 0
 
@@ -242,6 +243,11 @@ class RunResumen(BaseModel):
     vigilados_clima: int = 0
     notificaciones_creadas: int = 0
     telegram: str = "no configurado"
+    # True si el despacho a Telegram devolvió un error (`telegram` empieza con "error").
+    telegram_error: bool = False
+    # Advertencias de configuración que el resumen muestra a la vista (p. ej. ids de
+    # FUENTES_OMITIDAS que no existen en venues.yaml).
+    avisos: list[str] = Field(default_factory=list)
 
     @property
     def hay_fallas(self) -> bool:

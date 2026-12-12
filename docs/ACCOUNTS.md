@@ -9,16 +9,38 @@ credenciales solo agregan:
 | Telegram | Recibir las notificaciones en el teléfono | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Opcional, listo para usar |
 | API-Football | Una fuente de fútbol más | `API_FOOTBALL_KEY` | No verificada; deshabilitada |
 
-Las credenciales van en `.env` (copiado de `.env.example`), que está en `.gitignore`. No se
-escriben en `venues.yaml`, en el código ni en mensajes de commit.
+Las credenciales van en `.env` (copiado de `.env.example`), que está en `.gitignore`, o, para
+la corrida de GitHub Actions, en los secretos del repositorio. No se escriben en
+`venues.yaml`, en el código ni en mensajes de commit.
 
 ## Telegram
 
 Sin Telegram, las novedades se ven en el resumen de `update` en la consola y las
-notificaciones quedan marcadas como `omitido` en la base. Con
-Telegram, las envía agrupadas (un mensaje por tipo: alta, cambio, noticia, clima) y las marca
-como `enviado`; si el envío falla, las marca `error` y la corrida sigue. El token nunca aparece
-en los mensajes de error ni en los registros.
+notificaciones quedan marcadas como `omitido` en la base: quedan registradas y **no se envían
+después**, aunque luego se configure Telegram. Con Telegram, las envía agrupadas (un mensaje
+por tipo: alta, cambio, noticia, clima) y las marca como `enviado`; si el envío falla, las
+marca `error`, la corrida sigue (con `update --strict`, termina con código 4) y se reintentan
+en las corridas siguientes durante 3 días. El token nunca aparece en los mensajes de error ni
+en los registros.
+
+### En el modo combinado (GitHub + Mac)
+
+En el modo combinado (ver `docs/MIGRATION.md`) **las credenciales que cuentan son los
+secretos del repositorio en GitHub** (`TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en
+**Settings → Secrets and variables → Actions**):
+
+- La tarea local corre con `TELEGRAM_DIFERIR=true`: no envía nada, aunque la copia de la tarea
+  tenga credenciales en su `.env`. Sus notificaciones quedan pendientes en la base compartida.
+- La corrida de GitHub las procesa: con los secretos cargados, las envía; sin ellos, las marca
+  `omitido` y ya no se envían.
+- Un `uv run notificador update` suelto en el repositorio de trabajo, con credenciales en su
+  `.env`, envía desde la base local; la corrida de GitHub, con la base compartida, puede
+  volver a enviar los mismos avisos (duplicados). Para actualizar a mano conviene
+  `scripts/sincronizar_local.sh`, que difiere el envío.
+
+Los pasos de abajo sirven igual para obtener el token y el `chat_id`; en el modo combinado se
+cargan como secretos de GitHub en lugar de (o además de) en `.env`, y `notify-test` en local
+sirve para probarlos.
 
 ### 1. Crear el bot y obtener el token
 
@@ -77,8 +99,9 @@ uv run notificador notify-test
   completo, que el `chat_id` lleve el signo si es un grupo y que el chat le haya escrito antes
   al bot.
 
-A partir de ahí, cada `uv run notificador update` envía las notificaciones nuevas. Con
-`--dry-run` no se envía nada.
+A partir de ahí, cada `uv run notificador update` envía las notificaciones nuevas (salvo con
+`TELEGRAM_DIFERIR=true`, que las deja pendientes). Con `--dry-run` no se envía nada. En el modo
+combinado, ver el aviso de duplicados de «En el modo combinado».
 
 ## API-Football
 

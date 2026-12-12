@@ -6,8 +6,10 @@ consolida los eventos en SQLite sin duplicarlos, registra cada cambio con su his
 noticias y pronóstico del clima de los eventos próximos, exporta un calendario `.ics` y avisa
 de las novedades en la consola y, si se configura, por Telegram.
 
-No necesita servidores ni cuentas: corre en la propia máquina y, además, una vez por día en
-GitHub Actions, que publica el calendario en GitHub Pages (detalle en
+No necesita servidores ni cuentas: corre en la propia máquina y, además, en GitHub Actions una
+vez por día a la hora programada y cada vez que lo dispara la tarea local; GitHub publica el
+calendario en GitHub Pages. Las dos fuentes que rechazan las IP
+de GitHub las completa una tarea diaria en una Mac (ver «Modo combinado»; detalle en
 [`docs/MIGRATION.md`](docs/MIGRATION.md)).
 
 ## Calendario público
@@ -25,6 +27,52 @@ calendarios suscritos cada varias horas.
 Los datos se recopilan automáticamente de fuentes públicas y pueden tener errores: antes de ir,
 conviene verificar en la fuente oficial. Cómo funciona la publicación (corrida diaria, rama
 `estado`, avisos de falla, secretos de Telegram): [`docs/MIGRATION.md`](docs/MIGRATION.md).
+
+## Modo combinado (GitHub + Mac)
+
+Desde las IP de GitHub, AllAccess responde HTTP 403 y ESPN no entrega su calendario; desde una
+computadora hogareña ambas funcionan. Por eso el trabajo se reparte, y la base compartida
+(rama `estado`) es la única fuente de verdad:
+
+- **La Mac, cada día (08:30 por defecto):** `scripts/sincronizar_local.sh` trae la base de
+  `estado`, corre **todas** las fuentes de eventos, el clima y las noticias de Google News
+  (desde la computadora del usuario), audita la base en busca de secretos, la sube a
+  `estado` y dispara el workflow para que GitHub publique el calendario. Corre con
+  `TELEGRAM_DIFERIR=true`: no envía nada por Telegram; sus notificaciones quedan
+  pendientes para la corrida de GitHub.
+- **GitHub Actions, cada día a las 06:23 de Buenos Aires y cada vez que lo dispara la Mac:**
+  con la Mac sincronizando a diario, solo corre la vigilancia del clima (sin noticias),
+  envía por Telegram lo pendiente y publica el calendario. Las fuentes que le responden
+  (todas menos `allaccess` y `espn`, omitidas con `FUENTES_OMITIDAS`) las corre únicamente
+  si nadie hizo una corrida completa en las últimas 68 h (`FULL_INTERVAL_HOURS=68`).
+- **Con la Mac apagada:** GitHub refresca cada ~3 días todas las fuentes que puede leer;
+  AllAccess y ESPN figuran como `deshabilitada` y sus eventos conservan lo último conocido
+  (fecha, hora y confianza). Pasadas 96 h sin datos de alguna fuente, la corrida termina en
+  rojo (código 5, `sources --strict --max-horas 96`) y GitHub avisa por correo.
+
+La tarea local **no corre desde el repositorio de trabajo** sino desde una copia propia en
+`~/Library/Application Support/notificador-estadios`, porque macOS impide a las tareas
+programadas leer Escritorio, Documentos y Descargas. El instalador copia ahí el último commit
+del repositorio (los cambios sin confirmar no viajan); para actualizar el código de la tarea
+se vuelve a correr el instalador.
+
+```sh
+scripts/instalar_tarea_local.sh                   # instala la copia y la tarea diaria (launchd), 08:30
+scripts/instalar_tarea_local.sh --hora 07:15      # a otra hora
+scripts/instalar_tarea_local.sh --desinstalar     # quita la tarea; conserva la copia y el registro
+scripts/instalar_tarea_local.sh --desinstalar --borrar-copia   # además borra la copia y el registro
+scripts/sincronizar_local.sh                      # sincroniza ahora, a mano
+```
+
+El registro de la tarea queda en `~/Library/Logs/notificador-estadios/sincronizar.log`. Si la
+Mac estaba dormida a la hora programada, la tarea corre al despertar; si estaba apagada, esa
+corrida se pierde. La rama `estado` la escriben GitHub y la Mac, ambos con
+`git push --force-with-lease`: si el otro subió mientras tanto, no se pisa. Para actualizar a
+mano desde la máquina local conviene usar `scripts/sincronizar_local.sh`: un `update` suelto
+queda solo en la base local y no llega a `estado`. La tarea programada trabaja sobre la base
+de la copia; la del repositorio de trabajo solo se reemplaza por la compartida al correr
+`scripts/sincronizar_local.sh` desde ese repositorio. Requisitos y detalles:
+[`docs/MIGRATION.md`](docs/MIGRATION.md#modo-combinado-github--mac).
 
 ## Instalación
 
@@ -48,7 +96,7 @@ Los comandos se corren desde la raíz del repositorio (ahí están `venues.yaml`
 | `uv run notificador list` | Próximos eventos (por defecto, 90 días) |
 | `uv run notificador show <event_id>` | Detalle de un evento: fuentes, historial y noticias |
 | `uv run notificador changes` | Historial de cambios (por defecto, últimos 7 días) |
-| `uv run notificador sources` | Estado de cada fuente en la última corrida |
+| `uv run notificador sources` | Último resultado ejecutado de cada fuente (con `--strict`, código de salida) |
 | `uv run notificador export-ics` | Escribe el calendario `.ics` |
 | `uv run notificador notify-test` | Prueba la configuración de Telegram |
 
@@ -60,7 +108,7 @@ uv run notificador update --force            # todo ahora, sin mirar los interva
 uv run notificador update --only full        # solo fuentes de eventos
 uv run notificador update --only watch       # solo noticias y clima
 uv run notificador update --dry-run          # corre todo y no guarda nada ni envía Telegram
-uv run notificador update --strict           # código de salida 3 si una fuente quedó vacía o con error
+uv run notificador update --strict           # código 3 si una fuente quedó vacía o con error; 4 si falló Telegram
 uv run notificador update --no-cache         # ignora la caché HTTP al leer
 uv run notificador update --news-days 60     # amplía la ventana de noticias (por defecto, 14 días)
 ```
@@ -77,6 +125,13 @@ Hay dos tipos de corrida, y `update` decide cuál toca según la tabla `runs` de
   defecto; en GitHub Actions va apagada): entonces `google_news` figura como `deshabilitada`
   y el clima se sigue consultando.
 
+`FUENTES_OMITIDAS` (ids separados por comas o por punto y coma, sin distinguir mayúsculas;
+vacía por defecto) hace que `update` no consulte esas fuentes: figuran como `deshabilitada`
+(«omitida por configuración (FUENTES_OMITIDAS)») y lo último que informaron sigue vigente.
+Si un id no existe en `venues.yaml`, el resumen muestra un aviso que lo nombra.
+`TELEGRAM_DIFERIR=true` deja las notificaciones pendientes en lugar de enviarlas. Las usan el
+workflow y `scripts/sincronizar_local.sh` (ver «Modo combinado»).
+
 Si no toca nada, `update` lo dice e indica cuándo toca la próxima corrida. `--dry-run` hace
 todo dentro de una transacción que se revierte: no queda nada escrito (tampoco el registro de
 la corrida) y no se envía Telegram.
@@ -90,14 +145,18 @@ uv run notificador list --tipo partido
 uv run notificador show 3
 uv run notificador changes --since 7d        # también 36h, 2w
 uv run notificador sources
+uv run notificador sources --strict --max-horas 96   # código 3 o 5 si hay fuentes con problemas
 ```
 
 - `list` muestra id, fecha (día de la semana y dd/mm/aaaa), hora o «a confirmar», tipo,
   título, estado, confianza y riesgo climático.
 - `show` muestra el detalle del evento, cada fuente con la fecha que reportó, el historial de
   cambios y las noticias asociadas.
-- `sources` muestra el estado de cada fuente en la última corrida `full` y `watch`, incluidas
-  las deshabilitadas.
+- `sources` muestra, por fuente, su último resultado ejecutado (el de la corrida `full` más
+  reciente en que no figuró como `deshabilitada`; `watch` para `google_news` y `open_meteo`)
+  con el momento de esa corrida. Así una fuente omitida hoy muestra lo que dio en la última
+  sincronización local, con el detalle «se lee desde otra máquina (FUENTES_OMITIDAS)». Una
+  fuente habilitada que nunca se ejecutó figura «sin corridas».
 
 Todas las fechas se muestran en hora de Buenos Aires.
 
@@ -128,9 +187,13 @@ Al terminar, `update` muestra (si es un `--dry-run`, lo indica arriba):
      el parser dejó de funcionar. **Hay que revisarla.**
    - `error` (en rojo, con el mensaje): falló la red, el sitio respondió con error o su
      `robots.txt` no permite la página. **Hay que revisarla.**
-   - `deshabilitada`: está apagada en `venues.yaml` (hoy, Dale Play y API-Football) o, en el
-     caso de `google_news`, por `NEWS_ENABLED=false`.
+   - `deshabilitada`: está apagada en `venues.yaml` (hoy, Dale Play y API-Football), está en
+     `FUENTES_OMITIDAS` (detalle «omitida por configuración (FUENTES_OMITIDAS)»; lo que
+     aportó sigue vigente) o, en el caso de `google_news`, por `NEWS_ENABLED=false`. No
+     cuenta como falla.
    - En la vigilancia aparecen además `google_news` y `open_meteo`.
+   - Si `FUENTES_OMITIDAS` nombra un id que no existe en `venues.yaml`, arriba aparece un
+     aviso con ese id.
 2. **Eventos nuevos** detectados en esta corrida.
 3. **Cambios**: reprogramaciones (cambio de día o de hora confirmada; el evento pasa a
    `reprogramado`), horas que pasaron de «a confirmar» a confirmadas, cancelaciones o
@@ -145,11 +208,34 @@ Al terminar, `update` muestra (si es un `--dry-run`, lo indica arriba):
 7. **Posibles duplicados**: dos ítems del mismo día y tipo cuyos títulos no se parecen lo
    suficiente para unirlos automáticamente.
 8. **Vigilancia y notificaciones**: cuántos eventos se vigilaron (noticias y clima), cuántas
-   notificaciones se crearon y qué pasó con Telegram (`no configurado`, `enviado: N
-   notificaciones en M mensajes` o el error).
+   notificaciones se crearon y qué pasó con Telegram:
+   - `enviado: N notificaciones en M mensajes`.
+   - `no configurado`: faltan las credenciales; las notificaciones pendientes pasan a
+     `omitido` (quedan registradas y **no se envían después**, aunque luego se configure
+     Telegram).
+   - `error: …`: falló un envío. Esas notificaciones quedan `error` y se reintentan en las
+     corridas siguientes durante 3 días (solo si Telegram está configurado).
+   - `diferido: lo envía la corrida de GitHub`: corrida con `TELEGRAM_DIFERIR=true` (la tarea
+     local); todo queda pendiente.
+   - `sin notificaciones pendientes`: no tocaba ninguna corrida y no había nada que enviar.
+     Aunque no toque ninguna corrida, `update` envía lo que otra corrida dejó pendiente.
+   - `no enviado (dry-run)`.
 
-Con `--strict`, el código de salida es 3 si alguna fuente quedó en `vacia` o `error`; sin
-`--strict`, siempre 0.
+### Códigos de salida
+
+Sin `--strict`, `update` y `sources` terminan siempre con 0 (salvo un error inesperado).
+
+| Comando | Código | Cuándo |
+|---|---|---|
+| `update --strict` | 3 | alguna fuente quedó en `vacia` o `error` en esta corrida |
+| `update --strict` | 4 | falló el envío a Telegram y ninguna fuente falló (si aplican los dos, sale 3) |
+| `sources --strict` | 3 | el último resultado ejecutado de alguna fuente es `vacia` o `error` |
+| `sources --strict --max-horas N` | 5 | alguna fuente de eventos habilitada no tiene un resultado ejecutado en las últimas N horas (si aplican 3 y 5, sale 3) |
+
+Con `--strict`, `sources` imprime al final una línea por cada motivo (fuente, estado y hace
+cuántas horas). La antigüedad se mide con el reloj real contra el fin de esa corrida. El
+workflow usa `sources --strict --max-horas 96` para detectar que la tarea local dejó de
+sincronizar.
 
 Cada hecho se notifica una sola vez (alta, cambio, noticia, riesgo climático por fecha), aunque
 `update` se corra muchas veces.
@@ -269,6 +355,10 @@ docs/
   MIGRATION.md               despliegue en GitHub Actions y GitHub Pages
 scripts/
   capturar_fixtures.sh       vuelve a descargar los fixtures de tests/fixtures/
+  sincronizar_local.sh       corrida local completa: trae la base de estado, la actualiza y la sube
+  instalar_tarea_local.sh    instala o quita la copia de la tarea y la tarea diaria de launchd
+  auditar_secretos.sh        busca secretos y datos del equipo local en archivos, commits o una base
+  instalar_ganchos.sh        instala el gancho pre-push que corre la auditoría antes de cada push
 .github/workflows/
   actualizar.yml             corrida diaria, rama estado y publicación en Pages
   tests.yml                  tests en cada push a main y en cada pull request
@@ -332,20 +422,38 @@ otra carpeta de fixtures.
   una nota sobre un jugador suspendido del equipo rival). Por eso una noticia solo marca
   `posible_cambio` y nunca toca la fecha. El clasificador es un punto de extensión
   (`NewsClassifier`) pensado para reemplazarse por un modelo de lenguaje.
-- **Google News y `robots.txt`.** Su `robots.txt` no permite `/rss`; se usa igual como lector
-  personal, con una consulta por evento próximo, pausas y caché. Se apaga con
-  `NEWS_ENABLED=false`, y así corre en GitHub Actions. La justificación está en
+- **Google News y `robots.txt`.** Su `robots.txt` no permite `/rss`; se consulta igual, con
+  una consulta por evento próximo, pausas y caché, solo desde la computadora del usuario (la
+  tarea local diaria); GitHub Actions no lo consulta (`NEWS_ENABLED=false`). Los resultados
+  sí se publican: el título, el medio y el enlace de cada nota quedan en la base de la rama
+  pública `estado`, y el estado `posible_cambio` en el calendario. Para apagarlo en la tarea,
+  `NEWS_ENABLED=false` en un `.env` dentro de la copia de la tarea
+  (`~/Library/Application Support/notificador-estadios/.env`). La justificación está en
   `docs/SOURCES.md`.
 - **Clima.** Open-Meteo pronostica hasta 16 días y la vigilancia mira 7; es informativo.
 - **Ventanas de vigilancia.** Al 2026-12-12 el próximo evento está a más de 14 días: una
   corrida `watch` no consulta noticias ni clima hasta que un evento entre en la ventana (se
   puede ampliar con `--news-days`).
 - **Eventos que desaparecen.** No se borran: se avisan en el resumen para revisarlos a mano.
-- **Sin servidor.** En local corre cuando se ejecuta `update`; la corrida automática es una
-  por día en GitHub Actions, sujeta a las demoras de su cron
-  ([`docs/MIGRATION.md`](docs/MIGRATION.md)).
+- **Sin servidor.** En local corre cuando se ejecuta `update` o la tarea diaria
+  (`scripts/sincronizar_local.sh`); en GitHub Actions corre una vez por día a la hora
+  programada y cada vez que la dispara la tarea local, sujeta a las demoras de su cron ([`docs/MIGRATION.md`](docs/MIGRATION.md)).
+- **AllAccess y ESPN dependen de la Mac.** GitHub no puede leerlas; si la tarea local deja de
+  correr, sus eventos quedan con el último dato conocido y, pasadas 96 h, la corrida de
+  GitHub termina en rojo (código 5) y avisa por correo.
+- **Datos públicos.** La base de la rama `estado` es pública: además de los eventos, guarda
+  las notas de noticias y los tiempos de cada corrida, que dejan ver a qué hora sincronizó la
+  computadora.
 
 Los datos meteorológicos son de [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0).
+
+## Seguridad antes de publicar
+
+`scripts/auditar_secretos.sh` busca tokens, valores del `.env`, la carpeta personal y el nombre
+del equipo en una carpeta (`--dir`, también dentro de bases SQLite), en el árbol de un commit
+(`--arbol`) o en el historial (`--historial`); la tarea local lo corre sobre la base antes de
+subirla. `scripts/instalar_ganchos.sh` instala un gancho `pre-push` que corre esa auditoría
+antes de cada `git push`.
 
 ## Licencia
 

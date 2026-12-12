@@ -39,6 +39,8 @@ def _settings(tmp_path: Path):
         telegram_bot_token=None,
         telegram_chat_id=None,
         news_enabled=True,  # el gate prueba la vigilancia de noticias aunque el entorno la apague
+        fuentes_omitidas="",  # ídem: el gate corre todas las fuentes
+        telegram_diferir=False,
     )
 
 

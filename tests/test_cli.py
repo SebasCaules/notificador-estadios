@@ -78,6 +78,9 @@ def entorno(tmp_path, monkeypatch):
     monkeypatch.setenv("HTTP_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    # Que las variables del modo combinado exportadas en la terminal no cambien los tests.
+    for variable in ("FUENTES_OMITIDAS", "TELEGRAM_DIFERIR", "NEWS_ENABLED"):
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(fechas, "ahora_local", lambda: AHORA)
     return ruta_db
 
@@ -387,9 +390,12 @@ def test_sources_con_ultima_corrida(entorno, venue):
     assert "vacia" in lineas["df_entertainment"] and "cambió el sitio" in lineas["df_entertainment"]
     assert "error" in lineas["espn"] and "HttpError: 503" in lineas["espn"]
     assert "sin_eventos_venue" in lineas["thesportsdb"]
-    assert "no figura en la última corrida" in lineas["river_oficial"]
+    assert "sin datos" in lineas["river_oficial"] and "sin corridas" in lineas["river_oficial"]
     assert " ok " in lineas["google_news"]
-    assert "sin datos" in lineas["open_meteo"]
+    assert "sin datos" in lineas["open_meteo"] and "sin corridas" in lineas["open_meteo"]
+    # columna «corrida»: cuándo terminó la corrida de cada resultado
+    assert "12/12/2026 02:00" in lineas["allaccess"]
+    assert "—" in lineas["river_oficial"]
 
 
 def test_sources_google_news_deshabilitada_por_configuracion(entorno, venue):
@@ -419,6 +425,204 @@ def test_sources_google_news_deshabilitada_por_configuracion(entorno, venue):
     assert celdas[2:5] == ["—", "—", "—"]  # ítems, req. y dur.
     assert "3 consulta(s) sin errores" in lineas["open_meteo"]
     assert "deshabilitada en venues.yaml" in lineas["api_football"]  # las de venues.yaml no cambian
+
+
+def test_sources_fuente_omitida_muestra_su_detalle(entorno, venue):
+    conn = _conectar(entorno)
+    rid = db.iniciar_run(conn, "full", AHORA)
+    db.cerrar_run(conn, rid, AHORA + timedelta(seconds=40), {
+        "fuentes": {
+            "allaccess": {"estado": "deshabilitada", "items": 0, "total_parseados": 0, "error": None,
+                          "detalle": "omitida por configuración (FUENTES_OMITIDAS)",
+                          "duracion_s": 0.0, "requests": 0},
+            "espn": {"estado": "ok", "items": 3, "total_parseados": 9, "error": None, "detalle": None,
+                     "duracion_s": 2.0, "requests": 2},
+            # deshabilitada en venues.yaml: manda eso aunque la corrida traiga otro detalle
+            "api_football": {"estado": "deshabilitada", "items": 0, "total_parseados": 0, "error": None,
+                             "detalle": "omitida por configuración (FUENTES_OMITIDAS)",
+                             "duracion_s": 0.0, "requests": 0},
+        },
+    })
+    conn.commit()
+    conn.close()
+
+    r = runner.invoke(cli.app, ["sources"], env=ENV)
+    assert r.exit_code == 0, r.output
+    lineas = {n: next(linea for linea in r.output.splitlines() if linea.strip("│ ").startswith(n))
+              for n in ("allaccess", "espn", "api_football")}
+    omitida = lineas["allaccess"]
+    assert "deshabilitada" in omitida
+    assert "omitida por configuración (FUENTES_OMITIDAS)" in omitida
+    assert "venues.yaml" not in omitida
+    celdas = [c.strip() for c in omitida.split("│") if c.strip()]
+    assert celdas[3:6] == ["—", "—", "—"]  # ítems, req. y dur. (tras fuente, confianza, estado)
+    assert "trajo eventos del estadio" in lineas["espn"]  # detalle None: texto de siempre
+    assert "deshabilitada en venues.yaml" in lineas["api_football"]
+    assert "FUENTES_OMITIDAS" not in lineas["api_football"]
+
+
+def _fuente(estado, **kw):
+    return {"estado": estado, "items": kw.pop("items", 0), "total_parseados": kw.pop("total", 0),
+            "error": None, "detalle": None, "duracion_s": 1.0, "requests": 1, **kw}
+
+
+def _corrida(ruta_db, tipo, fin, fuentes):
+    conn = _conectar(ruta_db)
+    rid = db.iniciar_run(conn, tipo, fin - timedelta(seconds=30))
+    db.cerrar_run(conn, rid, fin, {"fuentes": fuentes})
+    conn.commit()
+    conn.close()
+
+
+def _habilitadas_en_produccion() -> list[str]:
+    from notificador.config import get_venue
+
+    return [f.id for f in get_venue(path=RAIZ / "venues.yaml").fuentes if f.habilitada]
+
+
+def _lineas(salida_texto, *nombres):
+    return {n: next(linea for linea in salida_texto.splitlines() if linea.strip("│ ").startswith(n + " "))
+            for n in nombres}
+
+
+def test_sources_muestra_el_ultimo_resultado_ejecutado_de_cada_fuente(entorno, venue):
+    # Mac (día 1): todas responden. GitHub (día 2): allaccess omitida, espn con error.
+    dia1, dia2 = AHORA - timedelta(days=1), AHORA - timedelta(hours=2)
+    _corrida(entorno, "full", dia1, {
+        "allaccess": _fuente("ok", items=5, total=6, duracion_s=12.3),
+        "espn": _fuente("ok", items=3, total=9),
+    })
+    _corrida(entorno, "full", dia2, {
+        "allaccess": _fuente("deshabilitada", detalle="omitida por configuración (FUENTES_OMITIDAS)"),
+        "espn": _fuente("error", error="HttpError: 403"),
+    })
+    r = runner.invoke(cli.app, ["sources"], env=ENV)
+    assert r.exit_code == 0, r.output
+    assert "Última corrida full: 12/12/2026 00:00" in r.output
+    lineas = _lineas(r.output, "allaccess", "espn")
+    # allaccess: su último resultado ejecutado es el del día 1, con el momento de esa corrida
+    assert " ok " in lineas["allaccess"] and "5/6" in lineas["allaccess"] and "12.3 s" in lineas["allaccess"]
+    assert "11/12/2026 02:00" in lineas["allaccess"]
+    assert "trajo eventos del estadio" in lineas["allaccess"]
+    # no está omitida en esta instalación: se aclara qué pasó en la última corrida
+    assert "en la última corrida: omitida por configuración (FUENTES_OMITIDAS)" in lineas["allaccess"]
+    assert "se lee desde otra máquina" not in lineas["allaccess"]
+    assert "error" in lineas["espn"] and "HttpError: 403" in lineas["espn"]
+    assert "12/12/2026 00:00" in lineas["espn"]
+
+
+def test_sources_con_fuentes_omitidas_aclara_que_se_lee_en_otra_maquina(entorno, venue, monkeypatch):
+    monkeypatch.setenv("FUENTES_OMITIDAS", "AllAccess;river_oficial")
+    _corrida(entorno, "full", AHORA - timedelta(days=1), {"allaccess": _fuente("ok", items=5, total=6)})
+    _corrida(entorno, "full", AHORA - timedelta(hours=2), {
+        "allaccess": _fuente("deshabilitada", detalle="omitida por configuración (FUENTES_OMITIDAS)"),
+        "river_oficial": _fuente("deshabilitada", detalle="omitida por configuración (FUENTES_OMITIDAS)"),
+        "espn": _fuente("ok", items=1, total=1),
+    })
+    r = runner.invoke(cli.app, ["sources"], env=ENV)
+    assert r.exit_code == 0, r.output
+    lineas = _lineas(r.output, "allaccess", "river_oficial", "espn")
+    aa = lineas["allaccess"]
+    assert "se lee desde otra máquina (FUENTES_OMITIDAS)" in aa
+    assert "trajo eventos del estadio" in aa and " ok " in aa and "11/12/2026 02:00" in aa
+    assert "se lee desde otra máquina (FUENTES_OMITIDAS)" in lineas["river_oficial"]
+    assert "sin corridas" in lineas["river_oficial"]
+    assert "otra máquina" not in lineas["espn"]
+
+
+def test_sources_sin_corridas_lo_dice(entorno):
+    r = runner.invoke(cli.app, ["sources"], env=ENV)
+    assert r.exit_code == 0, r.output
+    lineas = _lineas(r.output, "allaccess", "open_meteo")
+    assert "sin corridas" in lineas["allaccess"] and "sin corridas" in lineas["open_meteo"]
+
+
+def test_ayuda_de_sources_tiene_strict_y_max_horas():
+    r = runner.invoke(cli.app, ["sources", "--help"], env=ENV)
+    assert r.exit_code == 0
+    assert "--strict" in r.output and "--max-horas" in r.output
+
+
+def _todas_ok(ruta_db, fin):
+    _corrida(ruta_db, "full", fin, {n: _fuente("ok", items=1, total=1) for n in _habilitadas_en_produccion()})
+
+
+def test_sources_strict_sin_problemas_sale_0(entorno):
+    _todas_ok(entorno, AHORA - timedelta(hours=10))
+    r = runner.invoke(cli.app, ["sources", "--strict", "--max-horas", "96"], env=ENV)
+    assert r.exit_code == 0, r.output
+    assert "ninguna fuente con problemas" in r.output
+
+
+def test_sources_strict_fuente_con_error_sale_3(entorno):
+    _todas_ok(entorno, AHORA - timedelta(hours=30))
+    _corrida(entorno, "full", AHORA - timedelta(hours=5), {
+        "espn": _fuente("error", error="HttpError: 403"),
+        "livenation": _fuente("vacia"),
+        "allaccess": _fuente("deshabilitada", detalle="omitida por configuración (FUENTES_OMITIDAS)"),
+    })
+    r = runner.invoke(cli.app, ["sources", "--strict"], env=ENV)
+    assert r.exit_code == 3, r.output
+    assert "2 motivo(s)" in r.output
+    assert "espn: error, hace 5.0 h" in r.output
+    assert "livenation: vacia, hace 5.0 h" in r.output
+    assert "allaccess" not in r.output.split("motivo(s)")[1]  # su último resultado ejecutado es ok
+
+
+def test_sources_strict_resultado_viejo_sale_5_solo_con_max_horas(entorno):
+    _todas_ok(entorno, AHORA - timedelta(hours=100))
+    r = runner.invoke(cli.app, ["sources", "--strict"], env=ENV)
+    assert r.exit_code == 0, r.output  # sin --max-horas no se mira la antigüedad
+    # GitHub sigue corriendo con allaccess omitida: las demás tienen resultado reciente
+    recientes = {n: _fuente("ok", items=1, total=1) for n in _habilitadas_en_produccion() if n != "allaccess"}
+    recientes["allaccess"] = _fuente("deshabilitada", detalle="omitida por configuración (FUENTES_OMITIDAS)")
+    _corrida(entorno, "full", AHORA - timedelta(hours=1), recientes)
+    r = runner.invoke(cli.app, ["sources", "--strict", "--max-horas", "96"], env=ENV)
+    assert r.exit_code == 5, r.output
+    assert "1 motivo(s)" in r.output
+    assert "allaccess: ok, hace 100.0 h; sin resultado en las últimas 96 h" in r.output
+    r = runner.invoke(cli.app, ["sources", "--strict", "--max-horas", "120"], env=ENV)
+    assert r.exit_code == 0, r.output
+
+
+def test_sources_strict_fuente_que_nunca_corrio_cuenta_con_max_horas(entorno):
+    habilitadas = _habilitadas_en_produccion()
+    _corrida(entorno, "full", AHORA - timedelta(hours=1),
+             {n: _fuente("ok", items=1, total=1) for n in habilitadas if n != "espn"})
+    assert runner.invoke(cli.app, ["sources", "--strict"], env=ENV).exit_code == 0
+    r = runner.invoke(cli.app, ["sources", "--strict", "--max-horas", "96"], env=ENV)
+    assert r.exit_code == 5, r.output
+    assert "espn: sin corridas" in r.output
+
+
+def test_sources_strict_error_y_antiguedad_sale_3(entorno):
+    _todas_ok(entorno, AHORA - timedelta(hours=200))
+    _corrida(entorno, "full", AHORA - timedelta(hours=150), {"espn": _fuente("error", error="x")})
+    r = runner.invoke(cli.app, ["sources", "--strict", "--max-horas", "96"], env=ENV)
+    assert r.exit_code == 3, r.output
+    assert "espn: error, hace 150.0 h (código 3)" in r.output
+    assert "espn: error, hace 150.0 h; sin resultado en las últimas 96 h (código 5)" in r.output
+
+
+def test_sources_strict_vigilancia_con_error_sale_3(entorno):
+    _todas_ok(entorno, AHORA - timedelta(hours=1))
+    _corrida(entorno, "watch", AHORA - timedelta(hours=3), {
+        "google_news": _fuente("error", error="1 de 2 consultas fallaron"),
+        "open_meteo": _fuente("ok"),
+    })
+    # una watch posterior con las noticias apagadas no tapa ese error
+    _corrida(entorno, "watch", AHORA - timedelta(hours=1), {
+        "google_news": _fuente("deshabilitada"), "open_meteo": _fuente("ok"),
+    })
+    r = runner.invoke(cli.app, ["sources", "--strict", "--max-horas", "96"], env=ENV)
+    assert r.exit_code == 3, r.output
+    assert "google_news: error, hace 3.0 h" in r.output
+
+
+def test_sources_sin_strict_nunca_cambia_el_codigo(entorno):
+    _corrida(entorno, "full", AHORA - timedelta(hours=300), {"espn": _fuente("error", error="x")})
+    r = runner.invoke(cli.app, ["sources", "--max-horas", "1"], env=ENV)
+    assert r.exit_code == 0, r.output
 
 
 # ------------------------------------------------------------------ export-ics
@@ -628,6 +832,36 @@ def test_update_strict_con_fallas_sale_3(entorno, http_falso, pipeline_falso):
     assert r.exit_code == 3, r.output
 
 
+def test_update_strict_error_de_telegram_sale_4(entorno, http_falso, pipeline_falso):
+    pipeline_falso.respuesta = _resumen_completo(
+        fuentes=[SourceResult(fuente="allaccess", estado="ok", total_parseados=6)],
+        telegram="error: no se pudo enviar el mensaje a Telegram (timeout)",
+        telegram_error=True,
+    )
+    r = runner.invoke(cli.app, ["update", "--strict"], env=ENV)
+    assert r.exit_code == 4, r.output
+    assert "reintentan" in r.output
+    # sin --strict sale 0 igual
+    assert runner.invoke(cli.app, ["update"], env=ENV).exit_code == 0
+
+
+def test_update_strict_fuentes_con_falla_mandan_sobre_telegram(entorno, http_falso, pipeline_falso):
+    pipeline_falso.respuesta = _resumen_completo(telegram="error: x", telegram_error=True)
+    r = runner.invoke(cli.app, ["update", "--strict"], env=ENV)
+    assert r.exit_code == 3, r.output
+
+
+def test_update_muestra_los_avisos(entorno, http_falso, pipeline_falso):
+    aviso = "FUENTES_OMITIDAS nombra fuentes que no existen en venues.yaml (se ignoran): all_access"
+    pipeline_falso.respuesta = _resumen_completo(avisos=[aviso])
+    r = runner.invoke(cli.app, ["update"], env=ENV)
+    assert r.exit_code == 0, r.output
+    assert "AVISO" in r.output and "all_access" in r.output
+    pipeline_falso.respuesta = RunResumen(corridas=[], inicio=AHORA, fin=AHORA, avisos=[aviso])
+    r = runner.invoke(cli.app, ["update"], env=ENV)
+    assert "AVISO" in r.output and "all_access" in r.output and "Nada que correr" in r.output
+
+
 def test_update_strict_sin_fallas_sale_0(entorno, http_falso, pipeline_falso):
     pipeline_falso.respuesta = _resumen_completo(fuentes=[
         SourceResult(fuente="allaccess", estado="ok", total_parseados=6),
@@ -664,6 +898,16 @@ def test_update_nada_que_correr_dice_cuando_toca(entorno, http_falso, pipeline_f
     assert "--force" in r.output
 
 
+def test_update_nada_que_correr_muestra_el_despacho_de_pendientes(entorno, http_falso, pipeline_falso):
+    pipeline_falso.respuesta = RunResumen(
+        corridas=[], inicio=AHORA, fin=AHORA, telegram="enviado: 3 notificaciones en 2 mensajes"
+    )
+    r = runner.invoke(cli.app, ["update"], env=ENV)
+    assert r.exit_code == 0, r.output
+    assert "Nada que correr todavía" in r.output
+    assert "Telegram: enviado: 3 notificaciones en 2 mensajes" in r.output
+
+
 def test_update_only_invalido(entorno, http_falso, pipeline_falso):
     r = runner.invoke(cli.app, ["update", "--only", "todo"], env=ENV)
     assert r.exit_code == 2
@@ -688,6 +932,36 @@ def test_mostrar_resumen_telegram_con_error_y_enviado():
     c = _consola_grabada()
     salida.mostrar_resumen(_resumen_completo(telegram="enviado: 5 notificaciones en 3 mensajes"), c)
     assert "enviado: 5 notificaciones en 3 mensajes" in c.export_text()
+
+
+def test_mostrar_resumen_fuente_omitida_muestra_su_detalle():
+    resumen = _resumen_completo(
+        corridas=["full"],
+        fuentes=[
+            SourceResult(fuente="allaccess", estado="deshabilitada",
+                         detalle="omitida por configuración (FUENTES_OMITIDAS)"),
+            SourceResult(fuente="api_football", estado="deshabilitada"),
+            # con error, manda el error aunque haya detalle
+            SourceResult(fuente="espn", estado="error", error="HttpError: 403", detalle="no se muestra"),
+        ],
+    )
+    c = _consola_grabada()
+    salida.mostrar_resumen(resumen, c)
+    texto = c.export_text()
+    linea = next(linea for linea in texto.splitlines() if linea.strip("│ ").startswith("allaccess"))
+    assert "omitida por configuración (FUENTES_OMITIDAS)" in linea
+    assert "venues.yaml" not in linea
+    assert [x.strip() for x in linea.split("│") if x.strip()][2:5] == ["—", "—", "—"]
+    linea_api = next(linea for linea in texto.splitlines() if linea.strip("│ ").startswith("api_football"))
+    assert "deshabilitada en venues.yaml" in linea_api
+    assert "no se muestra" not in texto and "HttpError: 403" in texto
+    assert "ATENCIÓN: 1 fuente(s) con falla" in texto  # la omitida no cuenta como falla
+
+
+def test_mostrar_resumen_telegram_diferido():
+    c = _consola_grabada()
+    salida.mostrar_resumen(_resumen_completo(telegram="diferido: lo envía la corrida de GitHub"), c)
+    assert "Telegram: diferido: lo envía la corrida de GitHub" in c.export_text()
 
 
 def test_mostrar_resumen_google_news_deshabilitada():

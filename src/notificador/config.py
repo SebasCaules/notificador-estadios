@@ -6,6 +6,7 @@ Una variable vacía en `.env` cuenta como no configurada.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,13 @@ class Settings(BaseSettings):
     http_reintentos: int = 3
     # Vigilancia de noticias (Google News). En GitHub Actions va apagada (NEWS_ENABLED=false).
     news_enabled: bool = True
+    # Ids de fuentes de venues.yaml que esta instalación no ejecuta, separados por comas
+    # o punto y coma (en GitHub Actions: las que rechazan sus IP). Sus datos anteriores
+    # siguen vigentes.
+    fuentes_omitidas: str = ""
+    # Con True, `update` no envía nada a Telegram: las notificaciones quedan pendientes
+    # y las envía otra corrida (la de GitHub) en el modo combinado.
+    telegram_diferir: bool = False
 
     @field_validator("telegram_bot_token", "telegram_chat_id", "api_football_key", mode="before")
     @classmethod
@@ -59,6 +67,12 @@ class Settings(BaseSettings):
     @classmethod
     def _acotar_full(cls, valor: int) -> int:
         return max(INTERVALO_FULL_MIN, min(INTERVALO_FULL_MAX, valor))
+
+    def lista_fuentes_omitidas(self) -> set[str]:
+        """Ids de `fuentes_omitidas` en minúsculas, separados por `,` o `;`, sin espacios
+        ni elementos vacíos. No valida contra venues.yaml (eso lo avisa `update`)."""
+        partes = re.split(r"[,;]", self.fuentes_omitidas or "")
+        return {parte.strip().lower() for parte in partes if parte.strip()}
 
 
 def get_settings() -> Settings:

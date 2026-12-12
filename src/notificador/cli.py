@@ -31,6 +31,14 @@ app = typer.Typer(
 )
 
 
+# Códigos de salida con --strict.
+SALIDA_FUENTES_CON_FALLA = 3  # update/sources: alguna fuente `vacia` o `error`
+SALIDA_TELEGRAM_CON_ERROR = 4  # update: falló el envío a Telegram (sin fuentes con falla)
+SALIDA_FUENTES_SIN_DATOS = 5  # sources --max-horas N: fuente sin resultado reciente
+
+ESTADOS_CON_FALLA = ("vacia", "error")
+
+
 class Corrida(str, Enum):
     full = "full"
     watch = "watch"
@@ -94,7 +102,10 @@ def update(
         False, "--dry-run", help="Simula: no guarda nada en la base ni envía notificaciones."
     ),
     strict: bool = typer.Option(
-        False, "--strict", help="Sale con código 3 si alguna fuente quedó vacía o con error."
+        False,
+        "--strict",
+        help="Sale con código 3 si alguna fuente quedó vacía o con error; si no, con 4 si "
+        "falló el envío a Telegram.",
     ),
     no_cache: bool = typer.Option(False, "--no-cache", help="Ignora la caché HTTP al leer."),
     news_days: int | None = typer.Option(
@@ -128,8 +139,11 @@ def update(
     proximas = _proximas(settings) if not resumen.corridas else None
     salida.mostrar_resumen(resumen, console, proximas=proximas)
 
-    if strict and resumen.hay_fallas:
-        raise typer.Exit(3)
+    if strict:
+        if resumen.hay_fallas:
+            raise typer.Exit(SALIDA_FUENTES_CON_FALLA)
+        if resumen.telegram_error:
+            raise typer.Exit(SALIDA_TELEGRAM_CON_ERROR)
 
 
 @app.command("list")
@@ -216,9 +230,86 @@ def changes(
     salida.mostrar_cambios(cambios, eventos, console)
 
 
+def _horas_desde(momento: datetime | None, ahora: datetime) -> float | None:
+    if momento is None:
+        return None
+    return (ahora - momento).total_seconds() / 3600
+
+
+def _hace(horas: float | None) -> str:
+    if horas is None:
+        return "momento desconocido"
+    if horas < 0:
+        return "en el futuro (revisa el reloj)"
+    return f"hace {horas:.1f} h"
+
+
+def _motivos_sources(
+    venue: Venue,
+    ejecutados_full: dict[str, dict],
+    ejecutados_watch: dict[str, dict],
+    ahora: datetime,
+    max_horas: int | None,
+) -> list[tuple[int, str]]:
+    """Motivos de `sources --strict`: `(código de salida, línea)`.
+
+    - 3: el resultado ejecutado de una fuente habilitada (de eventos o de vigilancia) es
+      `vacia` o `error`.
+    - 5 (solo con `max_horas`): una fuente de eventos habilitada no tiene resultado
+      ejecutado, o el suyo es de una corrida que terminó hace más de `max_horas` horas.
+    La antigüedad se mide contra el `fin` de la corrida de ese resultado.
+    """
+    motivos: list[tuple[int, str]] = []
+    habilitadas = [f.id for f in venue.fuentes if f.habilitada]
+    candidatas = [(n, ejecutados_full.get(n)) for n in habilitadas]
+    candidatas += [(n, e) for n, e in ejecutados_watch.items()]
+    for nombre, ejecutado in candidatas:
+        if ejecutado is None:
+            continue
+        estado = (ejecutado.get("resultado") or {}).get("estado")
+        if estado in ESTADOS_CON_FALLA:
+            horas = _horas_desde(ejecutado.get("fin"), ahora)
+            motivos.append(
+                (SALIDA_FUENTES_CON_FALLA, f"{nombre}: {estado}, {_hace(horas)} (código 3)")
+            )
+    if max_horas is not None:
+        for nombre in habilitadas:
+            ejecutado = ejecutados_full.get(nombre)
+            if ejecutado is None:
+                motivos.append(
+                    (SALIDA_FUENTES_SIN_DATOS, f"{nombre}: sin corridas, nunca se ejecutó (código 5)")
+                )
+                continue
+            horas = _horas_desde(ejecutado.get("fin"), ahora)
+            if horas is None or horas > max_horas:
+                estado = (ejecutado.get("resultado") or {}).get("estado")
+                motivos.append(
+                    (
+                        SALIDA_FUENTES_SIN_DATOS,
+                        f"{nombre}: {estado}, {_hace(horas)}; sin resultado en las últimas "
+                        f"{max_horas} h (código 5)",
+                    )
+                )
+    return motivos
+
+
 @app.command()
-def sources() -> None:
-    """Estado de cada fuente en la última corrida full y watch."""
+def sources(
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Sale con código 3 si el último resultado ejecutado de alguna fuente es vacía "
+        "o error, o con 5 si (con --max-horas) alguna fuente de eventos no tiene resultado "
+        "reciente. Si aplican los dos, sale con 3.",
+    ),
+    max_horas: int | None = typer.Option(
+        None,
+        "--max-horas",
+        min=1,
+        help="Con --strict: horas máximas sin un resultado ejecutado de cada fuente de eventos.",
+    ),
+) -> None:
+    """Estado de cada fuente: su último resultado ejecutado y cuándo fue."""
     console = _consola()
     settings = _settings(console)
     venue = _venue(console)
@@ -226,9 +317,37 @@ def sources() -> None:
     try:
         run_full = db.ultimo_run(conn, "full")
         run_watch = db.ultimo_run(conn, "watch")
+        ejecutados_full = db.ultimo_resultado_por_fuente(conn, "full")
+        ejecutados_watch = db.ultimo_resultado_por_fuente(conn, "watch")
     finally:
         conn.close()
-    salida.mostrar_fuentes(venue, run_full, run_watch, console)
+    salida.mostrar_fuentes(
+        venue,
+        run_full,
+        run_watch,
+        console,
+        ejecutados_full=ejecutados_full,
+        ejecutados_watch=ejecutados_watch,
+        omitidas=settings.lista_fuentes_omitidas(),
+    )
+    if not strict:
+        return
+
+    # Reloj real (no el de las corridas): cuánto hace que terminó cada resultado.
+    motivos = _motivos_sources(
+        venue, ejecutados_full, ejecutados_watch, fechas.ahora_local(), max_horas
+    )
+    console.print()
+    if not motivos:
+        console.print(Text("sources --strict: ninguna fuente con problemas.", style="bold green"))
+        return
+    console.print(Text(f"sources --strict: {len(motivos)} motivo(s)", style="bold red"))
+    for _, linea in motivos:
+        console.print(Text(f"• {linea}", style="red"))
+    codigos = {codigo for codigo, _ in motivos}
+    if SALIDA_FUENTES_CON_FALLA in codigos:
+        raise typer.Exit(SALIDA_FUENTES_CON_FALLA)
+    raise typer.Exit(SALIDA_FUENTES_SIN_DATOS)
 
 
 @app.command("export-ics")

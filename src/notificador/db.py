@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Collection
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -595,11 +596,29 @@ def crear_notificacion(
     return int(cur.lastrowid) if cur.rowcount == 1 else None
 
 
-def notificaciones_pendientes(conn: sqlite3.Connection) -> list[Notification]:
+def notificaciones_pendientes(
+    conn: sqlite3.Connection, reintentar_errores_desde: datetime | None = None
+) -> list[Notification]:
+    """Notificaciones `pendiente`, ordenadas por id.
+
+    Con `reintentar_errores_desde`, también las que quedaron en `error` y se crearon en
+    ese momento o después (comparado como instante): así se reintenta un envío fallido.
+    """
+    if reintentar_errores_desde is None:
+        filas = conn.execute(
+            "SELECT * FROM notifications WHERE telegram_estado = 'pendiente' ORDER BY id"
+        )
+        return [_notificacion(f) for f in filas]
+    _a_texto(reintentar_errores_desde)  # valida que tenga zona
     filas = conn.execute(
-        "SELECT * FROM notifications WHERE telegram_estado = 'pendiente' ORDER BY id"
+        "SELECT * FROM notifications WHERE telegram_estado IN ('pendiente', 'error') ORDER BY id"
     )
-    return [_notificacion(f) for f in filas]
+    notificaciones = [_notificacion(f) for f in filas]
+    return [
+        n
+        for n in notificaciones
+        if n.telegram_estado == "pendiente" or n.creado_en >= reintentar_errores_desde
+    ]
 
 
 def marcar_notificacion(conn: sqlite3.Connection, notif_id: int, estado: str) -> None:
@@ -640,6 +659,82 @@ def ultimo_run(conn: sqlite3.Connection, tipo: str) -> dict | None:
         "fin": _a_fecha(fila["fin"]),
         "resultado": json.loads(fila["resultado"]) if fila["resultado"] else {},
     }
+
+
+def _resultado_run(texto: str | None) -> dict:
+    """`runs.resultado` como dict; un JSON roto o que no es objeto cuenta como vacío."""
+    if not texto:
+        return {}
+    try:
+        datos = json.loads(texto)
+    except ValueError:
+        return {}
+    return datos if isinstance(datos, dict) else {}
+
+
+def _fuentes_de_resultado(resultado: dict) -> dict[str, dict]:
+    fuentes = resultado.get("fuentes")
+    if not isinstance(fuentes, dict):
+        return {}
+    return {nombre: datos for nombre, datos in fuentes.items() if isinstance(datos, dict)}
+
+
+def texto_de_fecha(dt: datetime) -> str:
+    """La fecha en el mismo texto con que la base guarda las fechas (ISO con offset de
+    Buenos Aires y microsegundos). Leída de vuelta compara igual al original."""
+    return _a_texto(dt)
+
+
+def referencias_por_fuente(conn: sqlite3.Connection, estados: Collection[str]) -> dict[str, datetime]:
+    """Por fuente, la `referencia` de la corrida `full` cerrada más reciente en que su
+    estado estuvo en `estados`.
+
+    `referencia` (en `runs.resultado`) es el `ahora` con que esa corrida selló las filas
+    de `event_sources`. Las corridas sin `referencia` (o con una ilegible) se ignoran.
+    """
+    resultado: dict[str, datetime] = {}
+    filas = conn.execute(
+        "SELECT resultado FROM runs WHERE tipo = 'full' AND fin IS NOT NULL ORDER BY id DESC"
+    )
+    for fila in filas:
+        datos = _resultado_run(fila["resultado"])
+        texto = datos.get("referencia")
+        if not isinstance(texto, str):
+            continue
+        try:
+            referencia = _a_fecha(texto)
+        except ValueError:
+            continue
+        for fuente, info in _fuentes_de_resultado(datos).items():
+            if fuente not in resultado and info.get("estado") in estados:
+                resultado[fuente] = referencia
+    return resultado
+
+
+def ultimo_resultado_por_fuente(conn: sqlite3.Connection, tipo: str) -> dict[str, dict]:
+    """«Resultado ejecutado» de cada fuente en las corridas cerradas de `tipo`.
+
+    Para cada fuente, su entrada en `runs.resultado.fuentes` de la corrida cerrada más
+    reciente de ese tipo en que su `estado` no fue `deshabilitada`:
+    `{fuente: {"run_id", "inicio", "fin", "resultado"}}` (`inicio`/`fin` como `datetime`
+    de Buenos Aires y `resultado` como el dict guardado de esa fuente). Una fuente que
+    nunca se ejecutó no aparece.
+    """
+    resultado: dict[str, dict] = {}
+    filas = conn.execute(
+        "SELECT * FROM runs WHERE tipo = ? AND fin IS NOT NULL ORDER BY id DESC", (tipo,)
+    )
+    for fila in filas:
+        for fuente, info in _fuentes_de_resultado(_resultado_run(fila["resultado"])).items():
+            if fuente in resultado or info.get("estado") in (None, "deshabilitada"):
+                continue
+            resultado[fuente] = {
+                "run_id": fila["id"],
+                "inicio": _a_fecha(fila["inicio"]),
+                "fin": _a_fecha(fila["fin"]),
+                "resultado": info,
+            }
+    return resultado
 
 
 # ------------------------------------------------------------------ conteos

@@ -13,6 +13,7 @@ VARIABLES = [
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "API_FOOTBALL_KEY", "DB_PATH", "VENUES_PATH",
     "FULL_INTERVAL_HOURS", "WATCH_INTERVAL_HOURS", "HTTP_USER_AGENT", "HTTP_CACHE_TTL_MIN",
     "HTTP_CACHE_DIR", "HTTP_DELAY_S", "HTTP_TIMEOUT_S", "HTTP_REINTENTOS", "NEWS_ENABLED",
+    "FUENTES_OMITIDAS", "TELEGRAM_DIFERIR",
 ]
 
 
@@ -42,6 +43,9 @@ def test_valores_por_defecto() -> None:
     assert s.http_timeout_s == 30.0
     assert s.http_reintentos == 3
     assert s.news_enabled is True
+    assert s.fuentes_omitidas == ""
+    assert s.lista_fuentes_omitidas() == set()
+    assert s.telegram_diferir is False
 
 
 @pytest.mark.parametrize(
@@ -67,6 +71,62 @@ def test_news_enabled_desde_env_file_y_vacio(tmp_path: Path) -> None:
 def test_news_enabled_documentada_en_env_example() -> None:
     texto = (RAIZ / ".env.example").read_text(encoding="utf-8")
     assert "\nNEWS_ENABLED=true\n" in texto
+
+
+@pytest.mark.parametrize(
+    "valor,esperado",
+    [
+        ("allaccess,espn", {"allaccess", "espn"}),
+        (" allaccess , espn ,", {"allaccess", "espn"}),
+        (",,espn,,", {"espn"}),
+        ("allaccess", {"allaccess"}),
+        (" , ", set()),
+        # minúsculas y punto y coma
+        (" AllAccess , ,ESPN ", {"allaccess", "espn"}),
+        ("allaccess;espn", {"allaccess", "espn"}),
+        ("allaccess; Espn ,river_oficial;;", {"allaccess", "espn", "river_oficial"}),
+        (" ; ,", set()),
+    ],
+)
+def test_fuentes_omitidas_desde_entorno(
+    monkeypatch: pytest.MonkeyPatch, valor: str, esperado: set[str]
+) -> None:
+    monkeypatch.setenv("FUENTES_OMITIDAS", valor)
+    assert Settings(_env_file=None).lista_fuentes_omitidas() == esperado
+
+
+def test_fuentes_omitidas_a_mano_y_desde_env_file(tmp_path: Path) -> None:
+    assert Settings(_env_file=None, fuentes_omitidas="a, b").lista_fuentes_omitidas() == {"a", "b"}
+    env = tmp_path / ".env"
+    env.write_text("FUENTES_OMITIDAS=allaccess,espn\n", encoding="utf-8")
+    assert Settings(_env_file=env).lista_fuentes_omitidas() == {"allaccess", "espn"}
+    env.write_text("FUENTES_OMITIDAS=\n", encoding="utf-8")
+    assert Settings(_env_file=env).lista_fuentes_omitidas() == set()
+    env.write_text("FUENTES_OMITIDAS=AllAccess;ESPN\n", encoding="utf-8")
+    assert Settings(_env_file=env).lista_fuentes_omitidas() == {"allaccess", "espn"}
+
+
+@pytest.mark.parametrize(
+    "valor,esperado",
+    [("true", True), ("1", True), ("yes", True), ("false", False), ("0", False)],
+)
+def test_telegram_diferir_desde_entorno(
+    monkeypatch: pytest.MonkeyPatch, valor: str, esperado: bool
+) -> None:
+    monkeypatch.setenv("TELEGRAM_DIFERIR", valor)
+    assert Settings(_env_file=None).telegram_diferir is esperado
+
+
+def test_telegram_diferir_vacio_es_falso(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_DIFERIR=\n", encoding="utf-8")
+    assert Settings(_env_file=env).telegram_diferir is False
+
+
+def test_fuentes_omitidas_y_telegram_diferir_documentadas_en_env_example() -> None:
+    texto = (RAIZ / ".env.example").read_text(encoding="utf-8")
+    assert "\nFUENTES_OMITIDAS=\n" in texto
+    assert "\nTELEGRAM_DIFERIR=false\n" in texto
 
 
 def test_variables_de_entorno_en_mayusculas(monkeypatch: pytest.MonkeyPatch) -> None:

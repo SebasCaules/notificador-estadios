@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -54,6 +55,19 @@ FUENTE_CLIMA = "open_meteo"
 # dejan de ser vigentes.
 ESTADOS_RESPONDIO = ("ok", "sin_eventos_venue")
 
+# Detalle de una fuente habilitada que no se ejecutó por la variable FUENTES_OMITIDAS.
+DETALLE_OMITIDA = "omitida por configuración (FUENTES_OMITIDAS)"
+
+# `resumen.telegram` cuando la corrida no envía nada porque lo hará otra (TELEGRAM_DIFERIR).
+TELEGRAM_DIFERIDO = "diferido: lo envía la corrida de GitHub"
+
+# `resumen.telegram` cuando no tocaba ninguna corrida y no había nada pendiente de enviar.
+TELEGRAM_SIN_PENDIENTES = "sin notificaciones pendientes"
+
+# Con cliente de Telegram, las notificaciones en `error` creadas en este lapso se
+# vuelven a intentar en cada `update` (además de las pendientes).
+REINTENTAR_ERRORES = timedelta(days=3)
+
 
 # ------------------------------------------------------------------ utilidades
 
@@ -82,6 +96,7 @@ def _resultado_fuente(res: SourceResult) -> dict[str, Any]:
         "items": len(res.items),
         "total_parseados": res.total_parseados,
         "error": res.error,
+        "detalle": res.detalle,
         "duracion_s": res.duracion_s,
         "requests": res.requests,
     }
@@ -111,26 +126,46 @@ def _ejecutar(cfg, venue: Venue, http: Http, ahora: datetime) -> SourceResult:
 
 
 def _correr_full(
-    conn: sqlite3.Connection, venue: Venue, http: Http, ahora: datetime
+    conn: sqlite3.Connection,
+    venue: Venue,
+    http: Http,
+    ahora: datetime,
+    omitidas: Collection[str] = frozenset(),
 ) -> tuple[list[SourceResult], ResultadoConsolidacion, dict[str, datetime]]:
     """Implementación de `correr_full`; además devuelve el `ultimo_ok` usado."""
     resultados: list[SourceResult] = []
     items: list[RawItem] = []
     limite = ahora - ANTIGUEDAD_MAXIMA
+    omitidas = {o.strip().lower() for o in omitidas}
     for cfg in venue.fuentes:
         if not cfg.habilitada:
             resultados.append(SourceResult(fuente=cfg.id, estado="deshabilitada"))
+            continue
+        if cfg.id.lower() in omitidas:
+            # No corre aquí, pero no es una caída: lo último que informó sigue vigente.
+            resultados.append(
+                SourceResult(fuente=cfg.id, estado="deshabilitada", detalle=DETALLE_OMITIDA)
+            )
             continue
         res = _ejecutar(cfg, venue, http, ahora)
         resultados.append(res)
         items.extend(i for i in res.items if i.inicio >= limite)
 
     # Filas vigentes: las fuentes que respondieron bien hoy solo cuentan con lo que
-    # listaron hoy; las caídas conservan lo último que informaron.
+    # listaron hoy; las caídas y las omitidas conservan lo que informaron la última vez
+    # que respondieron bien. Esa vez es el máximo entre lo último visto en sus filas y
+    # la `referencia` de la última corrida full en que respondió: si en esa corrida ya
+    # no listó un evento, sus filas viejas de ese evento no vuelven a contar.
     ultimo_ok = db.ultima_vista_por_fuente(conn)
+    referencias = db.referencias_por_fuente(conn, ESTADOS_RESPONDIO)
     for res in resultados:
         if res.estado in ESTADOS_RESPONDIO:
             ultimo_ok[res.fuente] = ahora
+            continue
+        referencia = referencias.get(res.fuente)
+        previo = ultimo_ok.get(res.fuente)
+        if referencia is not None and (previo is None or referencia > previo):
+            ultimo_ok[res.fuente] = referencia
 
     consolidacion = dedup.consolidar(conn, items, venue, ahora, ultimo_ok)
     changes.marcar_finalizados(conn, venue, ahora)
@@ -138,15 +173,24 @@ def _correr_full(
 
 
 def correr_full(
-    conn: sqlite3.Connection, venue: Venue, http: Http, ahora: datetime
+    conn: sqlite3.Connection,
+    venue: Venue,
+    http: Http,
+    ahora: datetime,
+    *,
+    omitidas: Collection[str] = frozenset(),
 ) -> tuple[list[SourceResult], ResultadoConsolidacion]:
     """Ejecuta las fuentes de `venue.fuentes`, consolida y marca los eventos terminados.
 
     Una fuente deshabilitada no se ejecuta (`estado="deshabilitada"`); el error de una
     fuente no corta a las demás. Se descartan los ítems que empezaron hace más de 24 h.
+    Una fuente habilitada cuyo id está en `omitidas` (variable `FUENTES_OMITIDAS`)
+    tampoco se ejecuta: sale `deshabilitada` con `detalle`, y como no cuenta como
+    respuesta, sus filas anteriores siguen vigentes (los eventos que aportó conservan
+    fecha, hora y confianza, y no pasan a «no listados»).
     No hace `commit`.
     """
-    resultados, consolidacion, _ = _correr_full(conn, venue, http, ahora)
+    resultados, consolidacion, _ = _correr_full(conn, venue, http, ahora, omitidas)
     return resultados, consolidacion
 
 
@@ -282,6 +326,18 @@ def _eventos(conn: sqlite3.Connection, ids: list[int]) -> list[Event]:
     return [e for e in eventos if e is not None]
 
 
+def _aviso_omitidas_desconocidas(omitidas: Collection[str], venue: Venue) -> str | None:
+    """Aviso si FUENTES_OMITIDAS nombra ids que no están en las fuentes de venues.yaml."""
+    conocidas = {f.id.lower() for f in venue.fuentes}
+    desconocidas = sorted({o.strip().lower() for o in omitidas} - conocidas)
+    if not desconocidas:
+        return None
+    return (
+        "FUENTES_OMITIDAS nombra fuentes que no existen en venues.yaml (se ignoran): "
+        + ", ".join(desconocidas)
+    )
+
+
 def actualizar(
     *,
     settings: Settings,
@@ -301,6 +357,14 @@ def actualizar(
     final). Confirma todo al terminar; con `dry_run` no envía nada a Telegram y revierte
     la transacción (no queda nada escrito, tampoco en `runs`). `telegram` es un
     `TelegramClient` o None (las notificaciones quedan como `omitido`).
+
+    La corrida full no ejecuta las fuentes de `settings.lista_fuentes_omitidas()`; los
+    ids que no existen en venues.yaml se informan en `resumen.avisos`.
+    Con `settings.telegram_diferir` no se despacha nada: las notificaciones quedan
+    `pendiente` para otra corrida. Aunque no toque ninguna corrida, se despachan las
+    notificaciones pendientes (las que dejó una corrida con Telegram diferido). Con
+    cliente de Telegram se reintentan también las que quedaron en `error` en los últimos
+    3 días; si el despacho falla, `resumen.telegram_error` queda en True.
     """
     ahora = ahora if ahora is not None else ahora_local()
     t0 = time.monotonic()
@@ -309,6 +373,7 @@ def actualizar(
         # Reloj de la corrida: `ahora` más lo que va tardando (para inicio/fin de runs).
         return ahora + timedelta(seconds=round(time.monotonic() - t0, 3))
 
+    omitidas = settings.lista_fuentes_omitidas()
     propia = conn is None
     if propia:
         conn = db.conectar(settings.db_path)
@@ -316,11 +381,14 @@ def actualizar(
         db.upsert_venue(conn, venue)
         corridas = scheduler.que_corre(conn, settings, ahora, force=force, only=only)
         resumen = RunResumen(corridas=corridas, dry_run=dry_run, inicio=ahora, fin=ahora)
+        aviso = _aviso_omitidas_desconocidas(omitidas, venue)
+        if aviso:
+            resumen.avisos.append(aviso)
         notifs_antes = _contar_notificaciones(conn)
 
         if "full" in corridas:
             run_id = db.iniciar_run(conn, "full", momento())
-            fuentes, consolidacion, ultimo_ok = _correr_full(conn, venue, http, ahora)
+            fuentes, consolidacion, ultimo_ok = _correr_full(conn, venue, http, ahora, omitidas)
             no_listados = changes.eventos_no_listados(conn, venue, ahora, ultimo_ok)
             resumen.fuentes.extend(fuentes)
             resumen.nuevos = _eventos(conn, consolidacion.nuevos)
@@ -332,6 +400,8 @@ def actualizar(
                 run_id,
                 momento(),
                 {
+                    # `ahora` exacto con que se sellaron las filas (texto de la base).
+                    "referencia": db.texto_de_fecha(ahora),
                     "fuentes": {f.fuente: _resultado_fuente(f) for f in fuentes},
                     "nuevos": len(consolidacion.nuevos),
                     "cambios": len(consolidacion.cambios),
@@ -367,10 +437,20 @@ def actualizar(
         resumen.notificaciones_creadas = _contar_notificaciones(conn) - notifs_antes
         if dry_run:
             resumen.telegram = "no enviado (dry-run)"
+        elif settings.telegram_diferir:
+            # Modo combinado: la corrida local deja todo pendiente y lo envía GitHub.
+            resumen.telegram = TELEGRAM_DIFERIDO
         else:
-            resumen.telegram = salida_telegram.despachar(
-                conn, db.notificaciones_pendientes(conn), telegram
-            )
+            # También sin corridas: así se envía lo que otra corrida dejó pendiente.
+            # Con cliente se reintentan además los envíos fallidos recientes; sin cliente
+            # las que quedaron en `error` no se tocan (se reintentan cuando haya cliente).
+            desde = ahora - REINTENTAR_ERRORES if telegram is not None else None
+            pendientes = db.notificaciones_pendientes(conn, reintentar_errores_desde=desde)
+            if not corridas and not pendientes:
+                resumen.telegram = TELEGRAM_SIN_PENDIENTES
+            else:
+                resumen.telegram = salida_telegram.despachar(conn, pendientes, telegram)
+                resumen.telegram_error = resumen.telegram.startswith("error")
         resumen.fin = momento()
 
         if dry_run:

@@ -7,6 +7,7 @@ Todas las fechas se muestran en hora de Buenos Aires. Cada función recibe una
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from datetime import datetime
 
 from rich.console import Console, Group
@@ -79,6 +80,11 @@ FUENTES_WATCH = ["google_news", "open_meteo"]
 DETALLE_WATCH_DESHABILITADA = {
     "google_news": "deshabilitada por configuración (NEWS_ENABLED=false)",
 }
+
+# `sources`: aclaración de una fuente que esta instalación no ejecuta (FUENTES_OMITIDAS)
+# y de una fuente habilitada que nunca se ejecutó.
+DETALLE_SE_LEE_EN_OTRA_MAQUINA = "se lee desde otra máquina (FUENTES_OMITIDAS)"
+SIN_CORRIDAS = "sin corridas"
 
 _ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")
 
@@ -241,6 +247,9 @@ def _tabla_fuentes_resultado(fuentes: list[SourceResult]) -> Table:
     for f in fuentes:
         if f.error:
             detalle = Text(f.error, style="bold red")
+        elif f.detalle:
+            # Aclaración propia del resultado (p. ej. fuente omitida por FUENTES_OMITIDAS).
+            detalle = Text(f.detalle, style="dim")
         elif f.fuente in FUENTES_WATCH and f.estado == "ok":
             # Noticias y clima no traen eventos: se consultan por cada evento próximo.
             detalle = Text(_detalle_vigilancia(f.total_parseados), style="dim")
@@ -264,6 +273,14 @@ def _tabla_fuentes_resultado(fuentes: list[SourceResult]) -> Table:
 
 
 # ------------------------------------------------------------------ resumen de `update`
+
+
+def _estilo_telegram(telegram: str) -> str:
+    if telegram.startswith("error"):
+        return "bold red"
+    if telegram.startswith("enviado"):
+        return "green"
+    return "yellow"
 
 
 def mostrar_resumen(
@@ -291,6 +308,15 @@ def mostrar_resumen(
             )
         )
 
+    if resumen.avisos:
+        console.print(
+            Panel(
+                Text("\n".join(f"• {aviso}" for aviso in resumen.avisos), style="bold yellow"),
+                title=f"AVISO: {len(resumen.avisos)} problema(s) de configuración",
+                border_style="bold yellow",
+            )
+        )
+
     if not resumen.corridas:
         lineas = [Text("Nada que correr todavía.", style="bold")]
         for tipo in ("full", "watch"):
@@ -302,6 +328,14 @@ def mostrar_resumen(
         lineas.append(
             Text("Usa --force para correr igual, o --only full|watch para una sola.", style="dim")
         )
+        # Aunque no corra nada, se despachan las notificaciones pendientes.
+        if resumen.telegram:
+            lineas.append(
+                Text.assemble(
+                    "Telegram: ",
+                    (resumen.telegram, _estilo_telegram(resumen.telegram)),
+                )
+            )
         console.print(Panel(Group(*lineas), title="notificador update", border_style="blue"))
         return
 
@@ -423,20 +457,23 @@ def mostrar_resumen(
         f"{resumen.vigilados_clima} por clima."
     )
     telegram = resumen.telegram or "—"
-    if telegram.startswith("error"):
-        estilo_tg = "bold red"
-    elif telegram.startswith("enviado"):
-        estilo_tg = "green"
-    else:
-        estilo_tg = "yellow"
     console.print(
         Text.assemble(
             "Notificaciones creadas: ",
             (str(resumen.notificaciones_creadas), "bold"),
             "   Telegram: ",
-            (telegram, estilo_tg),
+            (telegram, _estilo_telegram(telegram)),
         )
     )
+    if resumen.telegram_error:
+        console.print(
+            Text(
+                "Las notificaciones que no se pudieron enviar quedan en «error» y se "
+                "reintentan en cada update con Telegram configurado, hasta 3 días "
+                "después de creadas.",
+                style="red",
+            )
+        )
     if resumen.dry_run:
         console.print(Text("(simulación: nada quedó guardado)", style="yellow"))
 
@@ -588,7 +625,8 @@ def _a_entero(valor) -> int:
 def _tabla_estado_fuentes(titulo: Text, con_confianza: bool) -> Table:
     tabla = Table(
         title=titulo, title_justify="left", header_style="bold",
-        caption=LEYENDA_ITEMS, caption_justify="left",
+        caption=LEYENDA_ITEMS + " · corrida = cuándo terminó la corrida de ese resultado",
+        caption_justify="left",
     )
     tabla.add_column("fuente", style="bold", overflow="fold")
     if con_confianza:
@@ -597,43 +635,96 @@ def _tabla_estado_fuentes(titulo: Text, con_confianza: bool) -> Table:
     tabla.add_column("ítems", justify="right", no_wrap=True)
     tabla.add_column("req.", justify="right", no_wrap=True)
     tabla.add_column("dur.", justify="right", no_wrap=True)
+    tabla.add_column("corrida", no_wrap=True)
     tabla.add_column("detalle", overflow="fold", ratio=1)
     return tabla
 
 
+def ejecutados_de_run(run: dict | None) -> dict[str, dict]:
+    """Los resultados ejecutados (estado distinto de `deshabilitada`) de una sola corrida,
+    con la forma de `db.ultimo_resultado_por_fuente`."""
+    if not run:
+        return {}
+    fuentes = (run.get("resultado") or {}).get("fuentes") or {}
+    return {
+        nombre: {
+            "run_id": run.get("id"),
+            "inicio": run.get("inicio"),
+            "fin": run.get("fin"),
+            "resultado": datos,
+        }
+        for nombre, datos in fuentes.items()
+        if isinstance(datos, dict) and datos.get("estado") not in (None, "deshabilitada")
+    }
+
+
+def _detalle_resultado(nombre: str, datos: dict) -> tuple[str, str]:
+    """(texto, estilo) del detalle de un resultado ejecutado guardado en `runs`."""
+    estado = datos.get("estado")
+    if datos.get("error"):
+        return str(datos["error"]), "bold red"
+    if datos.get("detalle"):
+        return str(datos["detalle"]), "dim"
+    if nombre in FUENTES_WATCH and estado == "ok":
+        return _detalle_vigilancia(_a_entero(datos.get("total_parseados"))), "dim"
+    if estado == "deshabilitada":
+        return _detalle_deshabilitada(nombre), "dim"
+    return (
+        EXPLICACION_ESTADO_FUENTE.get(estado, ""),
+        "red" if estado in ("vacia", "error") else "dim",
+    )
+
+
+def _unir(partes: list[tuple[str, str]]) -> Text:
+    texto = Text()
+    for i, (parte, estilo) in enumerate(p for p in partes if p[0]):
+        if i:
+            texto.append(" · ", style="dim")
+        texto.append(parte, style=estilo)
+    return texto
+
+
 def _fila_estado_fuente(
-    tabla: Table, nombre: str, run: dict | None, habilitada: bool, confianza: str | None
+    tabla: Table,
+    nombre: str,
+    ejecutado: dict | None,
+    ultima: dict | None,
+    habilitada: bool,
+    confianza: str | None,
+    omitida: bool = False,
 ) -> None:
-    datos = ((run or {}).get("resultado") or {}).get("fuentes", {}).get(nombre)
+    """Una fila de `sources`.
+
+    `ejecutado`: el «resultado ejecutado» de la fuente (`db.ultimo_resultado_por_fuente`).
+    `ultima`: su entrada en la última corrida de ese tipo (para explicar por qué no corrió
+    allí). `omitida`: la fuente está hoy en FUENTES_OMITIDAS.
+    """
+    datos: dict = {}
+    corrida = "—"
     if not habilitada:
-        estado = "deshabilitada"
-    elif datos is None:
-        estado = None
+        # Deshabilitada en venues.yaml: eso manda sobre lo guardado en las corridas.
+        estado_txt = _estado_fuente("deshabilitada")
+        detalle = Text(_detalle_deshabilitada(nombre), style="dim")
     else:
-        estado = datos.get("estado")
-    if estado is None:
-        estado_txt = Text("sin datos", style="dim")
-        detalle = Text(
-            "todavía no corrió" if run is None else "no figura en la última corrida", style="dim"
-        )
-    else:
-        estado_txt = _estado_fuente(estado)
-        error = (datos or {}).get("error")
-        if error:
-            detalle = Text(error, style="bold red")
-        elif nombre in FUENTES_WATCH and estado == "ok":
-            detalle = Text(
-                _detalle_vigilancia(_a_entero((datos or {}).get("total_parseados"))), style="dim"
-            )
-        elif estado == "deshabilitada":
-            detalle = Text(_detalle_deshabilitada(nombre), style="dim")
+        partes: list[tuple[str, str]] = []
+        if omitida:
+            partes.append((DETALLE_SE_LEE_EN_OTRA_MAQUINA, "bold cyan"))
+        if ejecutado is not None:
+            datos = ejecutado.get("resultado") or {}
+            estado_txt = _estado_fuente(str(datos.get("estado")))
+            corrida = momento_txt(ejecutado.get("fin") or ejecutado.get("inicio"))
+            partes.append(_detalle_resultado(nombre, datos))
+        elif ultima is not None and ultima.get("estado") == "deshabilitada":
+            estado_txt = _estado_fuente("deshabilitada")
+            partes.append((SIN_CORRIDAS, "yellow"))
         else:
-            detalle = Text(
-                EXPLICACION_ESTADO_FUENTE.get(estado, ""),
-                style="red" if estado in ("vacia", "error") else "dim",
-            )
-    # Una fuente deshabilitada no corrió: no se muestran cifras de una corrida anterior.
-    datos = {} if estado == "deshabilitada" else (datos or {})
+            estado_txt = Text("sin datos", style="dim")
+            partes.append((SIN_CORRIDAS, "yellow"))
+        if not omitida and ultima is not None and ultima.get("estado") == "deshabilitada":
+            razon = ultima.get("detalle") or _detalle_deshabilitada(nombre)
+            partes.append((f"en la última corrida: {razon}", "dim"))
+        detalle = _unir(partes)
+
     items = "—"
     if datos.get("items") is not None or datos.get("total_parseados") is not None:
         items = f"{_cantidad(datos.get('items'))}/{_cantidad(datos.get('total_parseados'))}"
@@ -645,9 +736,15 @@ def _fila_estado_fuente(
         items,
         _cantidad(datos.get("requests")),
         _duracion(datos.get("duracion_s")),
+        corrida,
         detalle,
     ]
     tabla.add_row(*celdas)
+
+
+def _entradas_de_run(run: dict | None) -> dict[str, dict]:
+    fuentes = ((run or {}).get("resultado") or {}).get("fuentes") or {}
+    return {n: d for n, d in fuentes.items() if isinstance(d, dict)}
 
 
 def mostrar_fuentes(
@@ -655,30 +752,60 @@ def mostrar_fuentes(
     run_full: dict | None,
     run_watch: dict | None,
     console: Console | None = None,
+    *,
+    ejecutados_full: dict[str, dict] | None = None,
+    ejecutados_watch: dict[str, dict] | None = None,
+    omitidas: Collection[str] = frozenset(),
 ) -> None:
-    """Estado de cada fuente en la última corrida `full` y `watch` (`db.ultimo_run`).
+    """Estado de cada fuente: su «resultado ejecutado» y el momento de esa corrida.
 
-    Lista todas las fuentes de `venues.yaml`, también las deshabilitadas o las que
-    nunca corrieron, y después las de vigilancia (Google News y Open-Meteo).
+    `run_full` / `run_watch`: última corrida cerrada de cada tipo (`db.ultimo_run`), para
+    el título y para explicar por qué una fuente no corrió en ella.
+    `ejecutados_full` / `ejecutados_watch`: `db.ultimo_resultado_por_fuente` de cada tipo
+    (por fuente, la corrida más reciente en que no estuvo `deshabilitada`). Sin ellos se
+    usan solo los resultados de `run_full` / `run_watch`.
+    `omitidas`: ids de FUENTES_OMITIDAS de esta instalación; su detalle lo aclara.
+
+    Lista todas las fuentes de `venues.yaml`, también las deshabilitadas o las que nunca
+    corrieron, y después las de vigilancia (Google News y Open-Meteo).
     """
     console = _consola(console)
+    if ejecutados_full is None:
+        ejecutados_full = ejecutados_de_run(run_full)
+    if ejecutados_watch is None:
+        ejecutados_watch = ejecutados_de_run(run_watch)
+    omitidas = {o.lower() for o in omitidas}
     console.print(Text(venue.nombre, style="bold"))
+    console.print(
+        Text(
+            "Cada fuente muestra su último resultado ejecutado (la corrida más reciente en "
+            "que no estuvo deshabilitada) y cuándo terminó esa corrida.",
+            style="dim",
+        )
+    )
 
+    ultima_full = _entradas_de_run(run_full)
     titulo_full = Text.assemble(("Última corrida full: ", "bold"), _cuando_corrio(run_full))
     tabla = _tabla_estado_fuentes(titulo_full, con_confianza=True)
     for f in venue.fuentes:
-        _fila_estado_fuente(tabla, f.id, run_full, f.habilitada, f"{f.confianza} ({f.prioridad})")
+        _fila_estado_fuente(
+            tabla, f.id, ejecutados_full.get(f.id), ultima_full.get(f.id), f.habilitada,
+            f"{f.confianza} ({f.prioridad})", omitida=f.id.lower() in omitidas,
+        )
     console.print(tabla)
 
     # Vigilancia: no está en venues.yaml; se agregan también las fuentes que
-    # aparezcan en el resultado de la última corrida watch.
+    # aparezcan en las corridas watch.
+    ultima_watch = _entradas_de_run(run_watch)
     nombres_watch = list(FUENTES_WATCH)
-    for nombre in ((run_watch or {}).get("resultado") or {}).get("fuentes", {}):
+    for nombre in [*ultima_watch, *ejecutados_watch]:
         if nombre not in nombres_watch:
             nombres_watch.append(nombre)
     console.print()
     titulo_watch = Text.assemble(("Última corrida watch: ", "bold"), _cuando_corrio(run_watch))
     tabla = _tabla_estado_fuentes(titulo_watch, con_confianza=False)
     for nombre in nombres_watch:
-        _fila_estado_fuente(tabla, nombre, run_watch, True, None)
+        _fila_estado_fuente(
+            tabla, nombre, ejecutados_watch.get(nombre), ultima_watch.get(nombre), True, None
+        )
     console.print(tabla)

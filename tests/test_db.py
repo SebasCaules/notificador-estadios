@@ -579,3 +579,112 @@ def test_cerrar_run_tolera_valores_no_json(conn):
     res = db.ultimo_run(conn, "full")["resultado"]
     assert res["cuando"] == str(AHORA)
     assert res["error"] is None and res["duracion_s"] == 1.5
+
+
+# ------------------------------------------------------------------ reintento de errores
+
+
+def test_notificaciones_pendientes_reintenta_errores_recientes(base):
+    hace_4_dias = db.crear_notificacion(base, event_id=None, tipo="alta", clave="a:viejo",
+                                        mensaje="viejo", ahora=AHORA - timedelta(days=4))
+    justo_3_dias = db.crear_notificacion(base, event_id=None, tipo="alta", clave="a:limite",
+                                         mensaje="límite", ahora=AHORA - timedelta(days=3))
+    ayer = db.crear_notificacion(base, event_id=None, tipo="cambio", clave="c:ayer",
+                                 mensaje="ayer", ahora=AHORA - timedelta(days=1))
+    pendiente = db.crear_notificacion(base, event_id=None, tipo="alta", clave="a:pend",
+                                      mensaje="pendiente", ahora=AHORA - timedelta(days=10))
+    enviada = db.crear_notificacion(base, event_id=None, tipo="alta", clave="a:env",
+                                    mensaje="enviada", ahora=AHORA)
+    for n in (hace_4_dias, justo_3_dias, ayer):
+        db.marcar_notificacion(base, n, "error")
+    db.marcar_notificacion(base, enviada, "enviado")
+
+    # sin el parámetro: solo las pendientes, como siempre
+    assert [n.id for n in db.notificaciones_pendientes(base)] == [pendiente]
+    assert [n.id for n in db.notificaciones_pendientes(base, reintentar_errores_desde=None)] == [pendiente]
+    # con el parámetro: también las `error` creadas desde ese momento (inclusive), en orden de id
+    desde = AHORA - timedelta(days=3)
+    reintento = db.notificaciones_pendientes(base, reintentar_errores_desde=desde)
+    assert [n.id for n in reintento] == [justo_3_dias, ayer, pendiente]
+    assert {n.id: n.telegram_estado for n in reintento}[ayer] == "error"
+    # se compara como instante: el mismo momento en UTC da lo mismo
+    en_utc = desde.astimezone(timezone.utc)
+    assert [n.id for n in db.notificaciones_pendientes(base, reintentar_errores_desde=en_utc)] == [
+        justo_3_dias, ayer, pendiente
+    ]
+    with pytest.raises(ValueError):
+        db.notificaciones_pendientes(base, reintentar_errores_desde=datetime(2026, 12, 1))
+
+
+# ------------------------------------------------------------------ referencias y resultados ejecutados
+
+
+def _run(conn, tipo, inicio, resultado, *, cerrar=True, dur=timedelta(seconds=30)):
+    rid = db.iniciar_run(conn, tipo, inicio)
+    if cerrar:
+        db.cerrar_run(conn, rid, inicio + dur, resultado)
+    return rid
+
+
+def _f(estado, **kw):
+    return {"estado": estado, "items": kw.pop("items", 0), "total_parseados": 0, "error": None,
+            "detalle": None, "duracion_s": 0.0, "requests": 0, **kw}
+
+
+def test_texto_de_fecha_ida_y_vuelta_exacta(conn):
+    ahora = datetime(2026, 12, 12, 5, 0, 0, 654321, tzinfo=timezone.utc)
+    texto = db.texto_de_fecha(ahora)
+    assert texto == "2026-12-12T02:00:00.654321-03:00"
+    _run(conn, "full", AHORA, {"referencia": texto, "fuentes": {"allaccess": _f("ok")}})
+    leida = db.referencias_por_fuente(conn, ("ok",))["allaccess"]
+    assert leida == ahora and leida.microsecond == 654321
+
+
+def test_referencias_por_fuente(conn):
+    t1, t2, t3 = AHORA, AHORA + timedelta(days=1), AHORA + timedelta(days=2)
+    _run(conn, "full", t1, {"referencia": db.texto_de_fecha(t1),
+                            "fuentes": {"a": _f("ok"), "b": _f("ok"), "c": _f("ok")}})
+    _run(conn, "full", t2, {"referencia": db.texto_de_fecha(t2),
+                            "fuentes": {"a": _f("sin_eventos_venue"), "b": _f("error"),
+                                        "c": _f("deshabilitada", detalle="omitida")}})
+    # corrida vieja sin referencia: se ignora aunque la fuente haya respondido
+    _run(conn, "full", t3, {"fuentes": {"a": _f("ok"), "b": _f("ok")}})
+    # abierta (sin cerrar) y de otro tipo: no cuentan
+    _run(conn, "full", t3 + timedelta(hours=1),
+         {"referencia": db.texto_de_fecha(t3), "fuentes": {"b": _f("ok")}}, cerrar=False)
+    _run(conn, "watch", t3, {"referencia": db.texto_de_fecha(t3), "fuentes": {"c": _f("ok")}})
+    refs = db.referencias_por_fuente(conn, ("ok", "sin_eventos_venue"))
+    assert refs == {"a": t2, "b": t1, "c": t1}
+    assert db.referencias_por_fuente(conn, ("error",)) == {"b": t2}
+
+
+def test_referencias_por_fuente_tolera_resultados_raros(conn):
+    rid = db.iniciar_run(conn, "full", AHORA)
+    conn.execute("UPDATE runs SET fin = ?, resultado = ? WHERE id = ?",
+                 (db.texto_de_fecha(AHORA), "no es json", rid))
+    _run(conn, "full", AHORA, {"referencia": "fecha rota", "fuentes": {"a": _f("ok")}})
+    _run(conn, "full", AHORA, {"referencia": db.texto_de_fecha(AHORA), "fuentes": ["a"]})
+    assert db.referencias_por_fuente(conn, ("ok",)) == {}
+    # la corrida con referencia ilegible igual tiene un resultado ejecutado válido
+    assert set(db.ultimo_resultado_por_fuente(conn, "full")) == {"a"}
+
+
+def test_ultimo_resultado_por_fuente(conn):
+    t1, t2 = AHORA, AHORA + timedelta(days=1)
+    r1 = _run(conn, "full", t1, {"fuentes": {"allaccess": _f("ok", items=4), "espn": _f("ok"),
+                                             "api_football": _f("deshabilitada")}})
+    r2 = _run(conn, "full", t2, {"fuentes": {"allaccess": _f("deshabilitada", detalle="omitida"),
+                                             "espn": _f("error", error="HttpError: 503"),
+                                             "api_football": _f("deshabilitada")}})
+    _run(conn, "full", t2 + timedelta(hours=1), {"fuentes": {"allaccess": _f("vacia")}}, cerrar=False)
+    w = _run(conn, "watch", t2, {"fuentes": {"google_news": _f("ok")}})
+
+    ej = db.ultimo_resultado_por_fuente(conn, "full")
+    assert set(ej) == {"allaccess", "espn"}  # api_football nunca se ejecutó
+    assert ej["allaccess"]["run_id"] == r1 and ej["allaccess"]["resultado"]["items"] == 4
+    assert ej["allaccess"]["inicio"] == t1 and ej["allaccess"]["fin"] == t1 + timedelta(seconds=30)
+    assert ej["espn"]["run_id"] == r2 and ej["espn"]["resultado"]["estado"] == "error"
+    assert ej["espn"]["fin"] == t2 + timedelta(seconds=30)
+    watch = db.ultimo_resultado_por_fuente(conn, "watch")
+    assert set(watch) == {"google_news"} and watch["google_news"]["run_id"] == w
+    assert db.ultimo_resultado_por_fuente(conn, "otro") == {}

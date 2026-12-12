@@ -299,3 +299,30 @@ def test_ocultar_secretos_token_y_chat_id():
     )
     assert ocultar_secretos("sin secretos", None, None) == "sin secretos"
     assert ocultar_secretos("sin secretos", "", "") == "sin secretos"
+
+
+# ------------------------------------------------------------------------ reintento de errores
+
+
+def test_despachar_sin_cliente_no_toca_las_que_estan_en_error(conn):
+    from notificador import db
+
+    notifs = _crear(conn, 2)
+    db.marcar_notificacion(conn, notifs[0].id, "error")
+    reintento = db.notificaciones_pendientes(conn, reintentar_errores_desde=AHORA)
+    assert [n.telegram_estado for n in reintento] == ["error", "pendiente"]
+    assert despachar(conn, reintento, None) == "no configurado"
+    assert _estados(conn) == {notifs[0].id: "error", notifs[1].id: "omitido"}
+
+
+def test_despachar_reintenta_las_que_estan_en_error(conn):
+    from notificador import db
+
+    notifs = _crear(conn, 2)  # dos altas: un solo mensaje
+    db.marcar_notificacion(conn, notifs[0].id, "error")
+    reintento = db.notificaciones_pendientes(conn, reintentar_errores_desde=AHORA)
+    http = HttpPost()
+    assert despachar(conn, reintento, TelegramClient(TOKEN, CHAT, http)) == (
+        "enviado: 2 notificaciones en 1 mensajes"
+    )
+    assert set(_estados(conn).values()) == {"enviado"}

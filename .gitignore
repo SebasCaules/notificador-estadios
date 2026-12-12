@@ -1,5 +1,7 @@
 data/
 .env
+.env.*
+!.env.example
 .venv/
 __pycache__/
 *.pyc
@@ -14,3 +16,23 @@ public/*.ics
 .workforce/
 .claude/
 .respaldo/
+
+# Bases SQLite, sus restos y copias de respaldo: no viajan aunque estén fuera de data/
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+*.anterior
+# Las mismas en mayúsculas o mezcladas (en Linux, git distingue mayúsculas al ignorar)
+*.[dD][bB]
+*.[sS][qQ][lL][iI][tT][eE]
+*.[sS][qQ][lL][iI][tT][eE]3
+*.[dD][bB]-[jJ][oO][uU][rR][nN][aA][lL]
+*.[dD][bB]-[wW][aA][lL]
+*.[dD][bB]-[sS][hH][mM]
+*.[aA][nN][tT][eE][rR][iI][oO][rR]
+.[eE][nN][vV]
+.[eE][nN][vV].*
+!.env.example

@@ -44,9 +44,11 @@ tests leen los fixtures de otra carpeta.
   el 1/09/2026) y hay otros «Monumental» en la región (Victoria, Córdoba, Lima…).
 - **Estado por corrida.** `ok` (hay eventos del estadio), `sin_eventos_venue` (se leyeron
   ítems, ninguno del estadio), `vacia` (0 ítems leídos: el parser probablemente se rompió),
-  `error` (excepción, incluido un `robots.txt` que no permite la URL) o `deshabilitada`. Una
-  fuente que falla no corta a las demás; `update --strict` sale con código 3 si alguna quedó
-  en `vacia` o `error`.
+  `error` (excepción, incluido un `robots.txt` que no permite la URL) o `deshabilitada`
+  (apagada en `venues.yaml` u omitida con `FUENTES_OMITIDAS`). Una fuente que falla no corta a
+  las demás; `update --strict` sale con código 3 si alguna quedó en `vacia` o `error`, y
+  `sources --strict --max-horas N` sale con 3 por lo mismo en el último resultado ejecutado de
+  cada fuente o con 5 si alguna fuente de eventos no tiene datos en las últimas N horas.
 - **Cortesía.** Un solo cliente HTTP (`http.py`) con User-Agent identificable, pausa mínima de
   1,5 s por host (o el `Crawl-delay` del sitio si es mayor), reintentos con espera exponencial
   y caché en disco de 180 minutos. Todas las fuentes de eventos **obedecen `robots.txt`**: el
@@ -74,6 +76,11 @@ tests leen los fixtures de otra carpeta.
   son shows (estacionamiento, paquetes VIP), que se descartan con `excluir_links` y
   `excluir_nombres`. El JSON embebido es estructura interna del sitio: si cambia, la fuente
   queda `vacia`. Respaldo posible, sin parser hoy: el JSON-LD `Event` de la misma página.
+- **Desde GitHub Actions (verificado el 2026-12-12):** AllAccess responde HTTP 403 y ESPN no
+  entrega el JSON del calendario; se leen desde la computadora local. El workflow la omite
+  (`FUENTES_OMITIDAS`) y la lee la tarea local `scripts/sincronizar_local.sh` (ver
+  `docs/MIGRATION.md`). Si la tarea local deja de sincronizar, sus eventos conservan el
+  último dato y, pasadas 96 h, la corrida de GitHub termina en rojo (código 5).
 
 ### Live Nation — `livenation` (promotora · oficial · prioridad 20)
 
@@ -165,6 +172,11 @@ tests leen los fixtures de otra carpeta.
 - **Límites y riesgos:** estructura interna de la página, sin documentación. Fechas en UTC;
   con `tbd: true` la hora es ficticia y se descarta. La Selección fuera de temporada no tiene
   partidos: eso no se reporta como fuente vacía.
+- **Desde GitHub Actions (verificado el 2026-12-12):** AllAccess responde HTTP 403 y ESPN no
+  entrega el JSON del calendario; se leen desde la computadora local. El workflow la omite
+  (`FUENTES_OMITIDAS`) y la lee la tarea local `scripts/sincronizar_local.sh` (ver
+  `docs/MIGRATION.md`). Si la tarea local deja de sincronizar, sus eventos conservan el
+  último dato y, pasadas 96 h, la corrida de GitHub termina en rojo (código 5).
 
 ### TheSportsDB — `thesportsdb` (base comunitaria · secundaria · prioridad 80)
 
@@ -202,9 +214,12 @@ adaptador stub que lanza `NotImplementedError` y la fuente figura con `habilitad
   positivos conocidos (por ejemplo, «Gonzalo Montiel seguirá suspendido…» cuando el rival es
   Lanús). Una noticia **nunca cambia la fecha**: solo marca el evento como `posible_cambio`.
   Google puede cambiar o cortar el feed sin aviso.
-- **No corre en GitHub Actions.** La corrida automática diaria usa `NEWS_ENABLED=false`: no
-  hace ningún pedido a `news.google.com` y la fuente figura como `deshabilitada`. Solo se
-  consulta en corridas locales (`NEWS_ENABLED=true`, el valor por defecto).
+- **Dónde corre.** La corrida de GitHub Actions usa `NEWS_ENABLED=false`: no hace ningún
+  pedido a `news.google.com` y la fuente figura como `deshabilitada`. Se consulta en las
+  corridas locales (`NEWS_ENABLED=true`, el valor por defecto), y en particular en la tarea
+  local diaria del modo combinado, desde la computadora del usuario. Sus resultados (título,
+  medio y enlace de cada nota, y el estado `posible_cambio` del evento) quedan en la base de
+  la rama pública `estado` y en el calendario publicado.
 
 ### Open-Meteo — `open_meteo` (clima)
 
@@ -232,11 +247,16 @@ Todo el scraping de HTML y las API internas de las fuentes de eventos obedecen `
   ninguna: el próximo evento está a más de 14 días), con pausa entre pedidos y caché de 180
   minutos, sin recorrer el sitio ni guardar contenido más allá del título, el medio y el
   enlace. El `robots.txt` de `news.google.com` está escrito para rastreadores y no distingue
-  ese uso. La excepción fue una decisión explícita aprobada en el plan del proyecto y vale
-  solo para el uso personal en local: la automatización pública de GitHub Actions no consulta
-  Google News (`NEWS_ENABLED=false`). Para apagarla también en local, `NEWS_ENABLED=false` en
-  `.env`; para obedecer el `robots.txt` sin apagarla, `robots: respetar` en `noticias`, y la
-  vigilancia de noticias quedará en `error` (sin afectar a las demás fuentes).
+  ese uso. La excepción fue una decisión explícita aprobada en el plan del proyecto. Las
+  consultas salen solo desde la computadora del usuario: la tarea local diaria las hace, y la
+  corrida de GitHub Actions no consulta Google News (`NEWS_ENABLED=false`). Los resultados, en
+  cambio, sí se publican: el título, el medio y el enlace de cada nota quedan en la base de la
+  rama pública `estado`, y el estado `posible_cambio` que marcan, en el calendario publicado.
+  Para apagarla en la tarea local, `NEWS_ENABLED=false` en un `.env` dentro de la copia de la
+  tarea (`~/Library/Application Support/notificador-estadios/.env`; en el repositorio de
+  trabajo, en su `.env`); para obedecer el `robots.txt` sin apagarla, `robots: respetar` en
+  `noticias`, y la vigilancia de noticias quedará en `error` (sin afectar a las demás
+  fuentes).
 - **Open-Meteo.** Es una API pública documentada para este uso, no un sitio que se rastrea.
 
 ## Descartadas

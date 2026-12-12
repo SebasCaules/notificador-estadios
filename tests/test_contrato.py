@@ -126,6 +126,15 @@ CONTRATO: list[tuple[str, str, str, list[str] | None]] = [
     ("C3", "notificador.outputs.console", "mostrar_cambios", ["cambios"]),
     ("C3", "notificador.outputs.console", "mostrar_fuentes", ["venue", "run_full", "run_watch"]),
     ("C3", "notificador.cli", "app", None),
+    # F1 — vigencia de fuentes omitidas, reintento de Telegram y `sources --strict`
+    ("F1", "notificador.db", "notificaciones_pendientes", ["conn", "reintentar_errores_desde"]),
+    ("F1", "notificador.db", "texto_de_fecha", ["dt"]),
+    ("F1", "notificador.db", "referencias_por_fuente", ["conn", "estados"]),
+    ("F1", "notificador.db", "ultimo_resultado_por_fuente", ["conn", "tipo"]),
+    ("F1", "notificador.pipeline", "correr_full", ["conn", "venue", "http", "ahora", "omitidas"]),
+    ("F1", "notificador.outputs.console", "mostrar_fuentes", ["venue", "run_full", "run_watch", "console", "ejecutados_full", "ejecutados_watch", "omitidas"]),
+    ("F1", "notificador.cli", "sources", ["strict", "max_horas"]),
+    ("F1", "notificador.cli", "update", ["strict"]),
 ]
 
 

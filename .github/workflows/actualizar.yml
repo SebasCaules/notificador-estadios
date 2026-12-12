@@ -22,6 +22,11 @@ defaults:
   run:
     shell: bash
 
+env:
+  # Horas sin un resultado ejecutado tras las que una fuente de eventos cuenta como sin datos
+  # (`sources --strict --max-horas`, código 5). Lo usan los jobs actualizar y avisar.
+  MAX_HORAS_SIN_DATOS: "96"
+
 jobs:
   actualizar:
     runs-on: ubuntu-latest
@@ -29,13 +34,24 @@ jobs:
     permissions:
       contents: write
     outputs:
-      codigo: ${{ steps.update.outputs.codigo }}
+      codigo: ${{ steps.codigo.outputs.codigo }}
     env:
       COLUMNS: "140"
       NO_COLOR: "1"
+      # La vigilancia de noticias no corre en GitHub (solo en la tarea local).
+      NEWS_ENABLED: "false"
+      # AllAccess y ESPN rechazan las IP de GitHub (HTTP 403 / respuesta vacía): aquí se
+      # omiten y conservan lo último conocido; las completa la tarea local
+      # (scripts/sincronizar_local.sh), que sube la base a la rama estado.
+      FUENTES_OMITIDAS: "allaccess,espn"
+      # Repositorio de la rama estado. El token viaja aparte, en un encabezado HTTP armado
+      # dentro de cada paso a partir de la variable GH_TOKEN; nunca queda en la URL.
+      REMOTO: ${{ github.server_url }}/${{ github.repository }}.git
     steps:
       - name: Obtener el código
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Instalar uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -44,20 +60,46 @@ jobs:
         run: uv sync --frozen --no-dev
 
       - name: Recuperar la base de la rama estado
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # Autenticación solo para los comandos git de este paso, sin tocar la configuración.
+          credencial="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${credencial}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${credencial}"
+
           mkdir -p data
-          if git fetch --depth=1 origin estado; then
-            git show FETCH_HEAD:notificador.db > data/notificador.db.tmp
+          if git fetch -q --depth=1 "$REMOTO" refs/heads/estado; then
+            estado_sha="$(git rev-parse FETCH_HEAD)"
+            if ! git show FETCH_HEAD:notificador.db > data/notificador.db.tmp; then
+              rm -f data/notificador.db.tmp
+              echo "::error title=Base no recuperada::La rama estado existe pero no se pudo leer notificador.db; no se sigue para no pisar la base compartida."
+              exit 1
+            fi
             mv data/notificador.db.tmp data/notificador.db
-            echo "Base recuperada de la rama estado."
+            echo "ESTADO_SHA=${estado_sha}" >> "$GITHUB_ENV"
+            echo "ESTADO_CONSULTADO=1" >> "$GITHUB_ENV"
+            echo "Base recuperada de la rama estado (${estado_sha})."
           else
+            # git fetch devuelve el mismo código si la rama no existe o si falló la conexión:
+            # ls-remote --exit-code los distingue (2 = la rama no existe).
+            codigo_remoto=0
+            git ls-remote -q --exit-code --heads "$REMOTO" refs/heads/estado > /dev/null || codigo_remoto=$?
+            if [ "$codigo_remoto" -ne 2 ]; then
+              echo "::error title=Rama estado inaccesible::No se pudo consultar la rama estado (código ${codigo_remoto}); no se corre ni se sube nada para no pisar la base compartida."
+              exit 1
+            fi
+            rm -f data/notificador.db
+            echo "ESTADO_SHA=" >> "$GITHUB_ENV"
+            echo "ESTADO_CONSULTADO=1" >> "$GITHUB_ENV"
             echo "La rama estado todavía no existe: se empieza con una base vacía."
           fi
 
       - name: Actualizar eventos
         id: update
         env:
-          NEWS_ENABLED: "false"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           COLUMNS: "140"
@@ -77,6 +119,78 @@ jobs:
           echo "codigo=${codigo}" >> "$GITHUB_OUTPUT"
           echo "La actualización terminó con código ${codigo}."
 
+      # Se guarda antes de exportar: una falla del export no debe dejar sin guardar una
+      # corrida que ya envió notificaciones.
+      - name: Guardar la base en la rama estado
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODIGO_UPDATE: ${{ steps.update.outputs.codigo }}
+        run: |
+          if [ ! -f data/notificador.db ]; then
+            echo "::warning::No hay base para guardar."
+            exit 0
+          fi
+          case "${CODIGO_UPDATE:-}" in
+            0|3|4) ;;
+            *)
+              echo "::warning title=Base sin guardar::La actualización terminó con código ${CODIGO_UPDATE:-desconocido}: no se guarda la base en la rama estado."
+              exit 0
+              ;;
+          esac
+          if [ "${ESTADO_CONSULTADO:-}" != "1" ]; then
+            echo "::error::No se sabe qué versión de la rama estado se recuperó; no se sube nada para no pisarla."
+            exit 1
+          fi
+          ESTADO_SHA="${ESTADO_SHA:-}"
+
+          credencial="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${credencial}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${credencial}"
+
+          dir_estado="$(mktemp -d)"
+          cp data/notificador.db "$dir_estado/notificador.db"
+          echo "Rama de estado: base SQLite del notificador; cada corrida de Actions la reemplaza." > "$dir_estado/README.md"
+          cd "$dir_estado"
+          git init -q -b estado
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add notificador.db README.md
+          git commit -q -m "Estado de la corrida ${GITHUB_RUN_ID:-local}"
+
+          # Solo reemplaza la rama si sigue en la versión que se recuperó (vacío = no debe existir).
+          codigo_push=0
+          git push -q --force-with-lease="refs/heads/estado:${ESTADO_SHA}" "$REMOTO" HEAD:refs/heads/estado || codigo_push=$?
+          if [ "$codigo_push" -eq 0 ]; then
+            echo "Base guardada en la rama estado."
+            exit 0
+          fi
+
+          # El push falló: se averigua si fue porque la rama cambió mientras tanto.
+          codigo_remoto=0
+          linea_remota="$(git ls-remote -q --exit-code --heads "$REMOTO" refs/heads/estado)" || codigo_remoto=$?
+          sha_remoto="${linea_remota%%[[:space:]]*}"
+          if { [ "$codigo_remoto" -eq 0 ] && [ "$sha_remoto" != "$ESTADO_SHA" ]; } \
+            || { [ "$codigo_remoto" -eq 2 ] && [ -n "$ESTADO_SHA" ]; }; then
+            echo "::warning title=Rama estado actualizada por otro::La rama estado cambió durante esta corrida (la tarea local de la Mac subió su base). No se la pisa: esta corrida no guarda su base y la corrida que dispara la Mac publicará lo suyo."
+            exit 0
+          fi
+          echo "::error title=Base sin guardar::No se pudo subir la base a la rama estado (push: código ${codigo_push}; consulta: código ${codigo_remoto})."
+          exit 1
+
+      - name: Comprobar las fuentes
+        id: codigo
+        env:
+          CODIGO_UPDATE: ${{ steps.update.outputs.codigo }}
+        run: |
+          codigo="${CODIGO_UPDATE:-1}"
+          if [ "$codigo" = "0" ]; then
+            uv run --no-sync notificador sources --strict --max-horas "$MAX_HORAS_SIN_DATOS" || codigo=$?
+          fi
+          echo "codigo=${codigo}" >> "$GITHUB_OUTPUT"
+          echo "Código final de la corrida: ${codigo}."
+
       - name: Exportar el calendario y resumir
         run: |
           uv run --no-sync notificador export-ics --out public/monumental.ics
@@ -93,26 +207,6 @@ jobs:
             uv run --no-sync notificador sources || echo "(no se pudo leer el estado de las fuentes)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Guardar la base en la rama estado
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ ! -f data/notificador.db ]; then
-            echo "::warning::No hay base para guardar."
-            exit 0
-          fi
-          dir_estado="$(mktemp -d)"
-          cp data/notificador.db "$dir_estado/notificador.db"
-          echo "Rama de estado: base SQLite del notificador; cada corrida de Actions la reemplaza." > "$dir_estado/README.md"
-          cd "$dir_estado"
-          git init -q -b estado
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add notificador.db README.md
-          git commit -q -m "Estado de la corrida ${GITHUB_RUN_ID}"
-          git push -q --force "https://x-access-token:${GH_TOKEN}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/estado
-          echo "Base guardada en la rama estado."
 
       - name: Preparar la página
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
@@ -136,17 +230,37 @@ jobs:
 
   avisar:
     needs: [actualizar, publicar]
-    if: always() && needs.actualizar.outputs.codigo != '0'
+    if: >-
+      always() && (needs.actualizar.result != 'success'
+      || needs.publicar.result == 'failure'
+      || needs.actualizar.outputs.codigo != '0')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Avisar del problema
         env:
           CODIGO: ${{ needs.actualizar.outputs.codigo }}
+          RESULTADO_ACTUALIZAR: ${{ needs.actualizar.result }}
+          RESULTADO_PUBLICAR: ${{ needs.publicar.result }}
         run: |
-          if [ "$CODIGO" = "3" ]; then
-            echo "::error title=Fuentes con problemas::La actualización terminó con código 3: alguna fuente quedó vacía o con error. El calendario y la base se publicaron igual; revise el resumen del job actualizar."
-          else
-            echo "::error title=Falló la corrida::La actualización falló (código ${CODIGO:-desconocido}). Revise el registro del job actualizar."
+          case "${CODIGO:-}" in
+            0) ;;
+            3)
+              echo "::error title=Fuentes con problemas::Código 3: alguna fuente quedó vacía o con error (en esta corrida o en la última sincronización local). Revise el resumen del job actualizar."
+              ;;
+            4)
+              echo "::error title=Telegram no recibió el aviso::Código 4: falló el envío a Telegram; se reintenta en la próxima corrida."
+              ;;
+            5)
+              echo "::error title=Fuentes sin datos recientes::Código 5: alguna fuente no tiene datos desde hace más de ${MAX_HORAS_SIN_DATOS} h: la tarea local de la Mac no está sincronizando (revise su registro en ~/Library/Logs/notificador-estadios/sincronizar.log)."
+              ;;
+            *)
+              echo "::error title=Falló la corrida::La actualización falló (código ${CODIGO:-desconocido}). Revise el registro del job actualizar."
+              ;;
+          esac
+          if [ "$RESULTADO_ACTUALIZAR" != "success" ]; then
+            echo "::error title=Falló la corrida::El job actualizar terminó como ${RESULTADO_ACTUALIZAR:-desconocido}. Revise su registro."
+          elif [ "$RESULTADO_PUBLICAR" = "failure" ]; then
+            echo "::error title=Falló la publicación::No se pudo publicar la página en GitHub Pages. Revise el registro del job publicar."
           fi
           exit 1

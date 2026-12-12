@@ -162,16 +162,18 @@ def armar_mensajes(notificaciones: list[Notification]) -> list[str]:
 def despachar(conn, notificaciones: list[Notification], telegram: TelegramClient | None) -> str:
     """Envía las notificaciones agrupadas y marca su `telegram_estado`. No hace commit.
 
-    - Sin cliente: marca todas `omitido` y devuelve "no configurado".
+    - Sin cliente: marca `omitido` las `pendiente` y devuelve "no configurado". Las que
+      ya estaban en `error` no se tocan: se pueden reintentar cuando haya cliente.
     - Con cliente: un mensaje por tipo; las de cada mensaje enviado quedan `enviado` y las
-      de uno que falló quedan `error`. Nunca lanza: devuelve
-      "enviado: N notificaciones en M mensajes" o "error: …".
+      de uno que falló quedan `error` (también las que se estaban reintentando). Nunca
+      lanza: devuelve "enviado: N notificaciones en M mensajes" o "error: …".
     """
     from notificador import db
 
     if telegram is None:
         for n in notificaciones:
-            db.marcar_notificacion(conn, n.id, "omitido")
+            if n.telegram_estado == "pendiente":
+                db.marcar_notificacion(conn, n.id, "omitido")
         return "no configurado"
 
     enviadas = 0

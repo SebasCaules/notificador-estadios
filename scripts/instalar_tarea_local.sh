@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Instala (o desinstala) la tarea diaria de macOS que corre scripts/sincronizar_local.sh.
+# Instala (o desinstala) la tarea semanal de macOS que corre scripts/sincronizar_local.sh.
 #
 # Uso (desde cualquier carpeta):
-#   scripts/instalar_tarea_local.sh                      instala o actualiza la tarea (08:30)
+#   scripts/instalar_tarea_local.sh                      instala o actualiza la tarea
+#                                                        (los lunes a las 08:30)
+#   scripts/instalar_tarea_local.sh --dia <día>          otro día: lunes, martes... domingo
 #   scripts/instalar_tarea_local.sh --hora HH:MM         instala la tarea a esa hora
 #   scripts/instalar_tarea_local.sh --destino <carpeta>  usa otra carpeta para la copia
 #   scripts/instalar_tarea_local.sh --desinstalar        descarga la tarea y borra su plist
@@ -26,10 +28,10 @@
 # Cada copia lleva la marca notificador.copia=true en su configuración git: el instalador
 # solo actualiza o borra carpetas con esa marca (nunca otro clon del proyecto).
 #
-# La tarea corre /bin/bash <copia>/scripts/sincronizar_local.sh todos los días a la hora
-# indicada, no corre al cargarse y deja la salida y los errores en el registro.
+# La tarea corre /bin/bash <copia>/scripts/sincronizar_local.sh una vez por semana, el día y
+# a la hora indicados, no corre al cargarse y deja la salida y los errores en el registro.
 # Si la Mac estaba dormida a esa hora, launchd corre la tarea al despertar; si estaba
-# apagada, esa corrida se pierde.
+# apagada, esa corrida se pierde hasta la semana siguiente.
 #
 # Salida: 0 si terminó, 1 ante una falla, 2 ante un error de uso.
 # Compatible con bash 3.2 (macOS).
@@ -38,7 +40,7 @@ ETIQUETA="com.notificador-estadios.sincronizar"
 NOMBRE="notificador-estadios"
 
 uso() {
-  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0" | sed -n '1,12p'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0" | sed -n '1,14p'
 }
 
 error_uso() {
@@ -56,6 +58,7 @@ aviso() {
   echo "Aviso: $1" >&2
 }
 
+dia="lunes"
 hora="08:30"
 destino=""
 desinstalar=0
@@ -63,6 +66,11 @@ borrar_copia=0
 simular=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --dia)
+      case "${2:-}" in
+        ""|--*) error_uso "Falta el valor de --dia (lunes, martes... domingo)." ;;
+      esac
+      dia="$2"; shift ;;
     --hora)
       [ -n "${2:-}" ] || error_uso "Falta el valor de --hora (HH:MM)."
       hora="$2"; shift ;;
@@ -88,7 +96,18 @@ if [ "$borrar_copia" -eq 1 ] && [ "$desinstalar" -eq 0 ]; then
   error_uso "--borrar-copia solo se usa junto con --desinstalar."
 fi
 
-# ---------------------------------------------------------------------- hora
+# ---------------------------------------------------------------- día y hora
+# Weekday de launchd: 0 = domingo ... 6 = sábado.
+case "$(printf '%s' "$dia" | tr '[:upper:]' '[:lower:]')" in
+  domingo) dia_num=0; dia_txt="los domingos" ;;
+  lunes) dia_num=1; dia_txt="los lunes" ;;
+  martes) dia_num=2; dia_txt="los martes" ;;
+  miercoles|miércoles) dia_num=3; dia_txt="los miércoles" ;;
+  jueves) dia_num=4; dia_txt="los jueves" ;;
+  viernes) dia_num=5; dia_txt="los viernes" ;;
+  sabado|sábado) dia_num=6; dia_txt="los sábados" ;;
+  *) error_uso "Día inválido: $dia (use lunes, martes, miércoles, jueves, viernes, sábado o domingo)." ;;
+esac
 case "$hora" in
   [0-9]:[0-5][0-9]|[0-1][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;;
   *) error_uso "Hora inválida: $hora (use HH:MM, de 00:00 a 23:59)." ;;
@@ -421,6 +440,8 @@ cat > "$tmp_plist" <<PLIST
 	</dict>
 	<key>StartCalendarInterval</key>
 	<dict>
+		<key>Weekday</key>
+		<integer>$dia_num</integer>
 		<key>Hour</key>
 		<integer>$hh</integer>
 		<key>Minute</key>
@@ -468,9 +489,9 @@ fi
 # ----------------------------------------------------------------- resumen
 echo ""
 if [ -n "$simular" ]; then
-  echo "Tarea $ETIQUETA simulada: todos los días a las $hora_txt."
+  echo "Tarea $ETIQUETA simulada: $dia_txt a las $hora_txt."
 else
-  echo "Tarea $ETIQUETA instalada: todos los días a las $hora_txt."
+  echo "Tarea $ETIQUETA instalada: $dia_txt a las $hora_txt."
 fi
 echo "Copia de la tarea: $copia"
 echo "Registro:          $registro"

@@ -80,7 +80,7 @@ tests leen los fixtures de otra carpeta.
   entrega el JSON del calendario; se leen desde la computadora local. El workflow la omite
   (`FUENTES_OMITIDAS`) y la lee la tarea local `scripts/sincronizar_local.sh` (ver
   `docs/MIGRATION.md`). Si la tarea local deja de sincronizar, sus eventos conservan el
-  último dato y, pasadas 96 h, la corrida de GitHub termina en rojo (código 5).
+  último dato y, pasados 9 días, la corrida de GitHub lo deja como advertencia (código 5).
 
 ### Live Nation — `livenation` (promotora · oficial · prioridad 20)
 
@@ -176,7 +176,7 @@ tests leen los fixtures de otra carpeta.
   entrega el JSON del calendario; se leen desde la computadora local. El workflow la omite
   (`FUENTES_OMITIDAS`) y la lee la tarea local `scripts/sincronizar_local.sh` (ver
   `docs/MIGRATION.md`). Si la tarea local deja de sincronizar, sus eventos conservan el
-  último dato y, pasadas 96 h, la corrida de GitHub termina en rojo (código 5).
+  último dato y, pasados 9 días, la corrida de GitHub lo deja como advertencia (código 5).
 
 ### TheSportsDB — `thesportsdb` (base comunitaria · secundaria · prioridad 80)
 
@@ -187,8 +187,9 @@ tests leen los fixtures de otra carpeta.
 - **robots.txt:** no se capturó en los fixtures; el cliente lo descarga y lo respeta.
 - **Clave del estadio:** `idVenue == "28463"`.
 - **Límites y riesgos:** con la key gratuita devuelve **un solo evento** por consulta: sirve
-  solo como verificación cruzada. `events` puede venir `null`. `strTimestamp` está en UTC sin
-  zona.
+  solo como verificación cruzada. `events` viene `null` cuando el equipo no tiene próximos
+  partidos (pasa entre temporadas): si todas las respuestas son así, la fuente queda en
+  `sin_eventos_venue`, no en `vacia`. `strTimestamp` está en UTC sin zona.
 
 ### API-Football — `api_football` (deshabilitada)
 
@@ -217,7 +218,7 @@ adaptador stub que lanza `NotImplementedError` y la fuente figura con `habilitad
 - **Dónde corre.** La corrida de GitHub Actions usa `NEWS_ENABLED=false`: no hace ningún
   pedido a `news.google.com` y la fuente figura como `deshabilitada`. Se consulta en las
   corridas locales (`NEWS_ENABLED=true`, el valor por defecto), y en particular en la tarea
-  local diaria del modo combinado, desde la computadora del usuario. Sus resultados (título,
+  local semanal del modo combinado, desde la computadora del usuario. Sus resultados (título,
   medio y enlace de cada nota, y el estado `posible_cambio` del evento) quedan en la base de
   la rama pública `estado` y en el calendario publicado.
 
@@ -248,7 +249,7 @@ Todo el scraping de HTML y las API internas de las fuentes de eventos obedecen `
   minutos, sin recorrer el sitio ni guardar contenido más allá del título, el medio y el
   enlace. El `robots.txt` de `news.google.com` está escrito para rastreadores y no distingue
   ese uso. La excepción fue una decisión explícita aprobada en el plan del proyecto. Las
-  consultas salen solo desde la computadora del usuario: la tarea local diaria las hace, y la
+  consultas salen solo desde la computadora del usuario: la tarea local semanal las hace, y la
   corrida de GitHub Actions no consulta Google News (`NEWS_ENABLED=false`). Los resultados, en
   cambio, sí se publican: el título, el medio y el enlace de cada nota quedan en la base de la
   rama pública `estado`, y el estado `posible_cambio` que marcan, en el calendario publicado.

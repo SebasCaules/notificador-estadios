@@ -1207,11 +1207,11 @@ def _estado(conn, nid):
     return conn.execute("SELECT telegram_estado FROM notifications WHERE id = ?", (nid,)).fetchone()[0]
 
 
-def test_reintenta_errores_de_los_ultimos_3_dias(conn, venue_falso, settings):
+def test_reintenta_errores_de_los_ultimos_15_dias(conn, venue_falso, settings):
     _corridas_hechas(conn, venue_falso)
     ahora = AHORA + timedelta(hours=2)
-    viejo = _notif(conn, "viejo", ahora - timedelta(days=3, minutes=1), "error")
-    limite = _notif(conn, "limite", ahora - timedelta(days=3), "error")
+    viejo = _notif(conn, "viejo", ahora - timedelta(days=15, minutes=1), "error")
+    limite = _notif(conn, "limite", ahora - timedelta(days=15), "error")
     reciente = _notif(conn, "reciente", ahora - timedelta(hours=20), "error")
     pendiente = _notif(conn, "pendiente", ahora - timedelta(days=9), "pendiente")
     enviada = _notif(conn, "enviada", ahora - timedelta(hours=1), "enviado")

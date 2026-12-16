@@ -157,6 +157,9 @@ const enlaceExterno = (href, clase, ico, texto) =>
 
 // ---------- Muesca de última actualización ----------
 
+// La página se actualiza una vez por semana: recién pasados 9 días falta una corrida.
+const HORAS_VIEJO = 9 * 24;
+
 function renderMuesca(iso) {
 	const caja = $("muesca");
 	const texto = $("muesca-texto");
@@ -175,7 +178,7 @@ function renderMuesca(iso) {
 	let viejo = false;
 	if (h < 1) txt = "Actualizado hace minutos";
 	else if (dias === 0 || h < 6) txt = `Actualizado hace ${Math.floor(h)} h`;
-	else if (h > 48) { viejo = true; txt = `Sin actualizar desde hace ${Math.max(2, dias)} días`; }
+	else if (h > HORAS_VIEJO) { viejo = true; txt = `Sin actualizar desde hace ${dias} días`; }
 	else if (dias === 1) txt = "Actualizado ayer";
 	else txt = `Actualizado hace ${dias} días`;
 	const completo = `Última actualización: ${instanteLargo(iso)}, hora de Buenos Aires`;

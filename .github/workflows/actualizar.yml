@@ -2,8 +2,8 @@ name: Actualizar calendario
 
 on:
   schedule:
-    # 09:23 UTC = 06:23 de Buenos Aires.
-    - cron: "23 9 * * *"
+    # Los lunes, 09:23 UTC = 06:23 de Buenos Aires.
+    - cron: "23 9 * * 1"
   workflow_dispatch:
     inputs:
       force:
@@ -25,16 +25,23 @@ defaults:
 env:
   # Horas sin un resultado ejecutado tras las que una fuente de eventos cuenta como sin datos
   # (`sources --strict --max-horas`, código 5). Lo usan los jobs actualizar y avisar.
-  MAX_HORAS_SIN_DATOS: "96"
+  # 216 h = 9 días: una semana entre corridas más dos días de margen.
+  MAX_HORAS_SIN_DATOS: "216"
 
+# GitHub envía un correo por cada corrida que termina en rojo. Aquí ninguna lo hace:
+# `continue-on-error` en los jobs y el job avisar deja los problemas como advertencias en la
+# página de la corrida. La señal visible de que algo dejó de andar es la muesca de la página,
+# que pasa a ámbar tras 9 días sin actualizarse.
 jobs:
   actualizar:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    continue-on-error: true
     permissions:
       contents: write
     outputs:
       codigo: ${{ steps.codigo.outputs.codigo }}
+      pagina: ${{ steps.pagina.outcome }}
     env:
       COLUMNS: "140"
       NO_COLOR: "1"
@@ -104,8 +111,8 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           COLUMNS: "140"
           NO_COLOR: "1"
-          # Las corridas programadas no arrancan a la hora exacta: con un margen bajo los
-          # intervalos por defecto (24 h y 72 h), una demora del cron no hace saltar una etapa.
+          # El cron es semanal: a la corrida programada le toca todo, salvo que la tarea local
+          # haya actualizado la base hace menos de estas horas.
           WATCH_INTERVAL_HOURS: "20"
           FULL_INTERVAL_HOURS: "68"
           FORZAR: ${{ inputs.force }}
@@ -210,14 +217,19 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Preparar la página
+        id: pagina
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: public
 
   publicar:
     needs: actualizar
+    if: needs.actualizar.outputs.pagina == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    continue-on-error: true
+    outputs:
+      publicada: ${{ steps.deployment.outcome }}
     permissions:
       pages: write
       id-token: write
@@ -232,36 +244,36 @@ jobs:
   avisar:
     needs: [actualizar, publicar]
     if: >-
-      always() && (needs.actualizar.result != 'success'
-      || needs.publicar.result == 'failure'
-      || needs.actualizar.outputs.codigo != '0')
+      always() && (needs.actualizar.outputs.codigo != '0'
+      || needs.actualizar.outputs.pagina != 'success'
+      || needs.publicar.outputs.publicada != 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Avisar del problema
+      # Solo deja advertencias: termina siempre en verde para que GitHub no envíe correos.
+      - name: Dejar constancia del problema
         env:
           CODIGO: ${{ needs.actualizar.outputs.codigo }}
-          RESULTADO_ACTUALIZAR: ${{ needs.actualizar.result }}
-          RESULTADO_PUBLICAR: ${{ needs.publicar.result }}
+          PAGINA: ${{ needs.actualizar.outputs.pagina }}
+          PUBLICADA: ${{ needs.publicar.outputs.publicada }}
         run: |
           case "${CODIGO:-}" in
             0) ;;
             3)
-              echo "::error title=Fuentes con problemas::Código 3: alguna fuente quedó vacía o con error (en esta corrida o en la última sincronización local). Revise el resumen del job actualizar."
+              echo "::warning title=Fuentes con problemas::Código 3: alguna fuente quedó vacía o con error (en esta corrida o en la última sincronización local). Revise el resumen del job actualizar."
               ;;
             4)
-              echo "::error title=Telegram no recibió el aviso::Código 4: falló el envío a Telegram; se reintenta en la próxima corrida."
+              echo "::warning title=Telegram no recibió el aviso::Código 4: falló el envío a Telegram; se reintenta en la próxima corrida."
               ;;
             5)
-              echo "::error title=Fuentes sin datos recientes::Código 5: alguna fuente no tiene datos desde hace más de ${MAX_HORAS_SIN_DATOS} h: la tarea local de la Mac no está sincronizando (revise su registro en ~/Library/Logs/notificador-estadios/sincronizar.log)."
+              echo "::warning title=Fuentes sin datos recientes::Código 5: alguna fuente no tiene datos desde hace más de ${MAX_HORAS_SIN_DATOS} h: la tarea local de la Mac no está sincronizando (revise su registro en ~/Library/Logs/notificador-estadios/sincronizar.log)."
               ;;
             *)
-              echo "::error title=Falló la corrida::La actualización falló (código ${CODIGO:-desconocido}). Revise el registro del job actualizar."
+              echo "::warning title=Falló la corrida::La actualización falló (código ${CODIGO:-desconocido}). Revise el registro del job actualizar."
               ;;
           esac
-          if [ "$RESULTADO_ACTUALIZAR" != "success" ]; then
-            echo "::error title=Falló la corrida::El job actualizar terminó como ${RESULTADO_ACTUALIZAR:-desconocido}. Revise su registro."
-          elif [ "$RESULTADO_PUBLICAR" = "failure" ]; then
-            echo "::error title=Falló la publicación::No se pudo publicar la página en GitHub Pages. Revise el registro del job publicar."
+          if [ "${PAGINA:-}" != "success" ]; then
+            echo "::warning title=Página sin preparar::El job actualizar no llegó a preparar la página: sigue publicada la versión anterior. Revise su registro."
+          elif [ "${PUBLICADA:-}" != "success" ]; then
+            echo "::warning title=Falló la publicación::No se pudo publicar la página en GitHub Pages: sigue la versión anterior. Revise el registro del job publicar."
           fi
-          exit 1

@@ -30,7 +30,7 @@
 #
 # Sale con 0 si todo terminó y con un código distinto de 0 (y un mensaje) si algo falló;
 # ante cualquier falla antes de subir, no sube nada. Nunca imprime tokens ni la URL del
-# remoto. Compatible con bash 3.2 (macOS). Pensado para la tarea diaria que instala
+# remoto. Compatible con bash 3.2 (macOS). Pensado para la tarea semanal que instala
 # scripts/instalar_tarea_local.sh.
 
 PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -428,7 +428,7 @@ fi
 if [ "$publicar" -eq 1 ]; then
   registrar "Paso 5: disparando el workflow actualizar.yml en $repo_gh..."
   gh workflow run actualizar.yml -R "$repo_gh" \
-    || fallar "no se pudo disparar el workflow (la base ya quedó subida; la publicación diaria la tomará)."
+    || fallar "no se pudo disparar el workflow (la base ya quedó subida; la próxima corrida de GitHub la publicará)."
   registrar "Workflow disparado: GitHub publicará el calendario en unos minutos."
 else
   registrar "Paso 5: --sin-publicar: no se dispara el workflow."

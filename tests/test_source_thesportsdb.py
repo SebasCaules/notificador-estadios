@@ -18,6 +18,7 @@ from notificador.sources.football_thesportsdb import (
     inicio_evento,
     leer_eventos,
     parsear_respuesta,
+    sin_partidos,
 )
 
 URL_RIVER = "https://www.thesportsdb.com/api/v1/json/123/eventsnext.php?id=135171"
@@ -190,6 +191,45 @@ def test_evento_incompleto_se_cuenta_pero_no_genera_item(venue):
     assert (items, total) == ([], 1)
     ev = dict(_evento_ultimo(), strAwayTeam="")
     assert evento_a_item(ev, venue, "thesportsdb") is None
+
+
+class _HttpFijo:
+    """Devuelve respuestas fijas, en orden (no necesita fixtures)."""
+
+    def __init__(self, *respuestas):
+        self._respuestas = list(respuestas)
+
+    def get_json(self, url, **kwargs):
+        return self._respuestas.pop(0)
+
+
+@pytest.mark.parametrize("datos,esperado", [
+    ({"events": None}, True),
+    ({"events": []}, True),
+    ({"results": None}, True),
+    ({"events": [{"idEvent": "1"}]}, False),
+    ({"events": "x"}, False),
+    ({}, False),
+    ({"error": "límite"}, False),
+    (None, False),
+    ([], False),
+])
+def test_sin_partidos(datos, esperado):
+    assert sin_partidos(datos) is esperado
+
+
+def test_receso_sin_partidos_no_es_falla(venue, ahora):
+    # Entre temporadas la API responde {"events": null} para todos los equipos.
+    res = _fuente(venue).fetch(venue, _HttpFijo({"events": None}, {"events": None}), ahora)
+    assert res.estado == "sin_eventos_venue"
+    assert (res.items, res.total_parseados, res.requests) == ([], 0, 2)
+    assert "próximos partidos" in res.detalle
+
+
+@pytest.mark.parametrize("rara", [{}, {"events": "x"}, None, {"error": "límite"}])
+def test_estructura_inesperada_sigue_siendo_vacia(venue, ahora, rara):
+    res = _fuente(venue).fetch(venue, _HttpFijo({"events": None}, rara), ahora)
+    assert res.estado == "vacia"
 
 
 # ------------------------------------------------------------- API-Football

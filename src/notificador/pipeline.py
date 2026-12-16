@@ -65,8 +65,9 @@ TELEGRAM_DIFERIDO = "diferido: lo envía la corrida de GitHub"
 TELEGRAM_SIN_PENDIENTES = "sin notificaciones pendientes"
 
 # Con cliente de Telegram, las notificaciones en `error` creadas en este lapso se
-# vuelven a intentar en cada `update` (además de las pendientes).
-REINTENTAR_ERRORES = timedelta(days=3)
+# vuelven a intentar en cada `update` (además de las pendientes). La corrida publicada es
+# semanal: 15 días dan dos reintentos.
+REINTENTAR_ERRORES = timedelta(days=15)
 
 
 # ------------------------------------------------------------------ utilidades
@@ -364,7 +365,7 @@ def actualizar(
     `pendiente` para otra corrida. Aunque no toque ninguna corrida, se despachan las
     notificaciones pendientes (las que dejó una corrida con Telegram diferido). Con
     cliente de Telegram se reintentan también las que quedaron en `error` en los últimos
-    3 días; si el despacho falla, `resumen.telegram_error` queda en True.
+    15 días; si el despacho falla, `resumen.telegram_error` queda en True.
     """
     ahora = ahora if ahora is not None else ahora_local()
     t0 = time.monotonic()

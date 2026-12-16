@@ -1,24 +1,24 @@
 # Despliegue en GitHub Actions y GitHub Pages
 
-El notificador corre en GitHub Actions una vez por día a la hora programada y cada vez que lo
+El notificador corre en GitHub Actions una vez por semana a la hora programada y cada vez que lo
 dispara la tarea local, sin servidores propios, y publica el calendario en GitHub Pages:
 
 **`https://sebascaules.github.io/notificador-estadios/monumental.ics`**
 
 Repositorio: <https://github.com/SebasCaules/notificador-estadios>. Todo lo que se describe
-aquí está en `.github/workflows/actualizar.yml` (corrida diaria y publicación) y
+aquí está en `.github/workflows/actualizar.yml` (corrida semanal y publicación) y
 `.github/workflows/tests.yml` (tests en cada cambio). La página de inicio del sitio es
 `public/index.html`, que muestra el calendario a partir de `public/eventos.json`.
 
-Funciona en **modo combinado**: GitHub corre a diario y publica, y una tarea diaria en una Mac
+Funciona en **modo combinado**: GitHub corre cada semana y publica, y una tarea semanal en una Mac
 completa las dos fuentes que rechazan las IP de GitHub (AllAccess y ESPN) y las noticias.
 Ambas comparten la misma base, guardada en la rama `estado`. El detalle está en
 «Modo combinado: GitHub + Mac».
 
-## Cómo funciona la corrida diaria
+## Cómo funciona la corrida semanal
 
 El workflow **«Actualizar calendario»** (`actualizar.yml`) se dispara con el cron
-`23 9 * * *`, es decir, a las 09:23 UTC (06:23 en Buenos Aires), a mano (ver «Correrlo a
+`23 9 * * 1`, es decir, los lunes a las 09:23 UTC (06:23 en Buenos Aires), a mano (ver «Correrlo a
 mano») y cada vez que lo dispara la tarea local. Nunca hay dos corridas a la vez
 (`concurrency: actualizar`, sin cancelar la que está en curso). Tiene tres jobs:
 
@@ -40,7 +40,7 @@ mano») y cada vez que lo dispara la tarea local. Nunca hay dos corridas a la ve
       falla posterior no pierda una corrida que ya envió notificaciones.
    5. Comprueba las fuentes con
       `notificador sources --strict --max-horas "$MAX_HORAS_SIN_DATOS"`
-      (`MAX_HORAS_SIN_DATOS: "96"`); su código cuenta solo si `update` terminó con 0.
+      (`MAX_HORAS_SIN_DATOS: "216"`, 9 días); su código cuenta solo si `update` terminó con 0.
    6. Exporta `public/monumental.ics` y `public/eventos.json` (los datos que muestra la
       página) y agrega al resumen de la corrida (la página de la
       corrida en la pestaña **Actions**) la salida de `notificador list --days 365` y de
@@ -50,17 +50,22 @@ mano») y cada vez que lo dispara la tarea local. Nunca hay dos corridas a la ve
       artefacto de Pages.
 
    El job expone un **código final**: el de `update` si no es 0; si es 0, el de
-   `sources --strict --max-horas 96`. El job `actualizar` no falla por ese código.
-2. **`publicar`**: despliega ese artefacto en GitHub Pages.
-3. **`avisar`**: solo si el código final no es 0. Escribe el motivo como error y termina en
-   rojo (ver «Cuando una fuente falla»).
+   `sources --strict --max-horas 216`. El job `actualizar` no falla por ese código.
+2. **`publicar`**: despliega ese artefacto en GitHub Pages (si el job anterior lo preparó).
+3. **`avisar`**: solo si el código final no es 0 o si no se publicó la página. Deja el motivo
+   como advertencia y termina en verde (ver «Cuando una fuente falla»).
+
+**Sin correos.** GitHub envía un correo por cada corrida que termina en rojo. Para que no lo
+haga, `actualizar` y `publicar` llevan `continue-on-error: true` y `avisar` solo escribe
+advertencias: la corrida siempre queda en verde, aunque un job haya fallado.
 
 `update` sin `--force` decide qué toca según la tabla `runs` de la base, con los intervalos por
 defecto: la corrida `full` (todas las fuentes de eventos) cada 72 h y la `watch` (clima de los
 eventos de los próximos 7 días) cada 24 h. Por eso la base tiene que persistir entre corridas.
-El cron de GitHub suele demorarse de minutos a más de una hora. Para que esa demora no haga
-saltar una etapa, el workflow corre con un margen: `WATCH_INTERVAL_HOURS=20` y
-`FULL_INTERVAL_HOURS=68`. Con `force` se corre todo en el momento.
+El workflow los baja a `WATCH_INTERVAL_HOURS=20` y `FULL_INTERVAL_HOURS=68`. Como el cron es
+semanal, a la corrida programada le toca todo, salvo que la Mac haya actualizado la base poco
+antes: el cron de GitHub suele demorarse, a veces más de 12 horas, y entonces corre después que
+la Mac. Con `force` se corre todo en el momento.
 
 Ningún paso imprime secretos ni usa `set -x`. El token de cada corrida (`github.token`) llega a
 los pasos que lo usan por variable de entorno, nunca interpolado en el script. Las acciones de
@@ -112,16 +117,16 @@ ambas funcionan. Por eso el trabajo se reparte:
 
 | Quién | Cuándo | Qué hace |
 |---|---|---|
-| Tarea local (Mac) | todos los días, 08:30 por defecto | `scripts/sincronizar_local.sh` desde la copia de la tarea: trae la base de `estado`, corre **todas** las fuentes, el clima y las noticias, audita la base, la sube a `estado` y dispara el workflow para que GitHub publique el calendario. No envía Telegram. |
-| GitHub Actions | todos los días, 06:23 de Buenos Aires, y cada vez que lo dispara la Mac | Trae la base de `estado`; con la Mac sincronizando a diario, solo corre la vigilancia del clima (sin noticias), envía por Telegram lo pendiente y **publica** el calendario; guarda la base en `estado`. |
+| Tarea local (Mac) | los lunes, 08:30 por defecto | `scripts/sincronizar_local.sh` desde la copia de la tarea: trae la base de `estado`, corre **todas** las fuentes, el clima y las noticias, audita la base, la sube a `estado` y dispara el workflow para que GitHub publique el calendario. No envía Telegram. |
+| GitHub Actions | los lunes, 06:23 de Buenos Aires, y cada vez que lo dispara la Mac | Trae la base de `estado`; si nadie la actualizó hace poco, corre las fuentes que le responden y la vigilancia del clima (sin noticias); envía por Telegram lo pendiente y **publica** el calendario; guarda la base en `estado`. |
 
 ### Lo que hace GitHub
 
-Con la Mac sincronizando a diario, a GitHub casi nunca le toca la corrida `full`: la tarea
-local corre todo con `--force` cada día, y GitHub corre las fuentes que le responden solo si
-nadie hizo una corrida completa en las últimas 68 h (`FULL_INTERVAL_HOURS=68`). Lo que sí
-hace a diario es la vigilancia del clima (cada 20 h), enviar lo pendiente por Telegram y
-publicar. La corrida que dispara la Mac llega con la base recién actualizada: normalmente no
+La tarea local corre todo con `--force` cada semana. GitHub corre las fuentes que le responden
+solo si nadie hizo una corrida completa en las últimas 68 h (`FULL_INTERVAL_HOURS=68`), y la
+vigilancia del clima solo si pasaron 20 h: le toca cuando su corrida programada llega antes que
+la de la Mac o cuando la Mac no sincronizó. Siempre envía lo pendiente por Telegram y
+publica. La corrida que dispara la Mac llega con la base recién actualizada: normalmente no
 le toca ninguna etapa, así que solo envía las notificaciones pendientes, exporta el `.ics`, lo
 publica y vuelve a guardar la base.
 
@@ -204,16 +209,17 @@ repositorio de trabajo** sino desde una copia propia en:
 - Con `--destino <carpeta>` se usa otra ubicación; el instalador rechaza destinos dentro de
   Escritorio, Documentos, Descargas o iCloud Drive.
 
-### Instalar y desinstalar la tarea diaria
+### Instalar y desinstalar la tarea semanal
 
 `scripts/instalar_tarea_local.sh` (desde el repositorio de trabajo) prepara la copia, corre
 `uv sync --frozen` en ella y crea un agente de launchd
 (`~/Library/LaunchAgents/com.notificador-estadios.sincronizar.plist`) que corre
-`scripts/sincronizar_local.sh` de la copia todos los días. El plist se genera en el momento a
+`scripts/sincronizar_local.sh` de la copia una vez por semana. El plist se genera en el momento a
 partir de la carpeta personal; nada de la máquina queda escrito en el repositorio.
 
 ```sh
-scripts/instalar_tarea_local.sh                         # todos los días a las 08:30 (hora de la Mac)
+scripts/instalar_tarea_local.sh                         # los lunes a las 08:30 (hora de la Mac)
+scripts/instalar_tarea_local.sh --dia jueves            # otro día (lunes, martes... domingo)
 scripts/instalar_tarea_local.sh --hora 07:15            # a otra hora
 scripts/instalar_tarea_local.sh --destino <carpeta>     # la copia en otra carpeta
 scripts/instalar_tarea_local.sh --desinstalar           # descarga la tarea y borra el plist
@@ -222,7 +228,7 @@ scripts/instalar_tarea_local.sh --simular <carpeta>     # todo dentro de esa car
 ```
 
 Volver a correr el instalador reemplaza la tarea anterior y actualiza la copia (por ejemplo,
-para cambiar la hora o el código). La tarea no corre al instalarla: el instalador indica cómo
+para cambiar el día, la hora o el código). La tarea no corre al instalarla: el instalador indica cómo
 probarla en el momento (`launchctl kickstart -p gui/$(id -u)/com.notificador-estadios.sincronizar`)
 y conviene revisar el registro después. `--desinstalar` sin `--borrar-copia` informa dónde
 quedan la copia y el registro.
@@ -234,17 +240,15 @@ sincronización lo recorta a sus últimas 2000 líneas.
 ### Si la Mac está dormida o apagada
 
 - **Dormida a la hora programada:** launchd corre la tarea al despertarla (una sola vez,
-  aunque se hayan acumulado varios días).
-- **Apagada:** esa corrida se pierde y la tarea vuelve a correr al día siguiente a su hora;
+  aunque se hayan acumulado varias semanas).
+- **Apagada:** esa corrida se pierde y la tarea vuelve a correr la semana siguiente;
   para no esperar, se puede correr `scripts/sincronizar_local.sh` a mano al encenderla.
 
-Mientras la Mac no sincroniza, GitHub corre y publica igual cada día. Como nadie hace una
-corrida completa, GitHub corre la `full` cuando pasan 68 h desde la última: todas las fuentes
-que puede leer se refrescan cada ~3 días. AllAccess y ESPN quedan con lo último que leyó la
+Mientras la Mac no sincroniza, GitHub corre y publica igual cada semana, y refresca todas las
+fuentes que puede leer. AllAccess y ESPN quedan con lo último que leyó la
 Mac: el calendario sigue mostrando sus eventos con la fecha y la hora conocidas, sin sus
-novedades. **Pasadas 96 h sin datos de alguna fuente**, `sources --strict --max-horas 96`
-sale con código 5, la corrida termina en rojo y GitHub avisa por correo (ver «Cuando una
-fuente falla»).
+novedades. **Pasados 9 días sin datos de alguna fuente**, `sources --strict --max-horas 216`
+sale con código 5 y la corrida lo deja como advertencia (ver «Cuando una fuente falla»).
 
 ### Actualizar a mano
 
@@ -264,7 +268,7 @@ enviar (ver `docs/ACCOUNTS.md`). Desde GitHub, sin la Mac: `gh workflow run actu
 |---|---|---|
 | `FUENTES_OMITIDAS` | `env` del paso «Actualizar eventos» del workflow: `allaccess,espn` | Ids de fuentes, separados por comas o por punto y coma (sin distinguir mayúsculas), que la corrida no consulta. Quedan `deshabilitada` y sus eventos conservan lo último conocido. Un id que no existe en `venues.yaml` genera un aviso en el resumen. En local va vacía (el valor por defecto). |
 | `TELEGRAM_DIFERIR` | la fija `scripts/sincronizar_local.sh` (`true`) | La corrida local no envía Telegram: sus notificaciones quedan **pendientes** en la base y las procesa la corrida de GitHub que se dispara a continuación. Si GitHub tiene los secretos de Telegram, las envía; si no, las marca `omitido` y ya no se envían (ver «Secretos de Telegram»). |
-| `MAX_HORAS_SIN_DATOS` | `env` del workflow: `96` | Horas sin un resultado ejecutado de alguna fuente de eventos tras las cuales la corrida termina con código 5. |
+| `MAX_HORAS_SIN_DATOS` | `env` del workflow: `216` | Horas sin un resultado ejecutado de alguna fuente de eventos tras las cuales la corrida deja la advertencia del código 5. |
 | `NEWS_ENABLED` | `env` del workflow: `false`; en la tarea local, `true` por defecto | Activa la vigilancia de noticias en Google News. Para apagarla en la tarea local: `NEWS_ENABLED=false` en `~/Library/Application Support/notificador-estadios/.env`. |
 
 Ninguna hace falta en el `.env` local del repositorio de trabajo: el script y el workflow las
@@ -320,7 +324,7 @@ pendientes. Una corrida a la que no le toca ninguna etapa igual procesa las pend
   momento.
 - **Con secretos**, envía las notificaciones agrupadas y las marca `enviado`. Si un envío
   falla, esas notificaciones quedan `error` y se reintentan en las corridas siguientes durante
-  3 días; la corrida termina con código 4 y el job `avisar` lo informa.
+  15 días; el código final es 4 y el job `avisar` lo deja como advertencia.
 
 Se cargan en **Settings → Secrets and variables → Actions → Repository secrets → New
 repository secret** (o con `gh secret set TELEGRAM_BOT_TOKEN`, que pide el valor sin dejarlo en
@@ -340,19 +344,21 @@ secretos nunca se escriben en el repositorio ni en `.env.example`.
 
 `sin_eventos_venue` no cuenta como falla (TheSportsDB queda así casi siempre, y River oficial
 entre temporadas), ni `deshabilitada` (incluidas las fuentes omitidas con `FUENTES_OMITIDAS`).
-El código final de la corrida (ver «Cómo funciona la corrida diaria») puede ser:
+El código final de la corrida (ver «Cómo funciona la corrida semanal») puede ser:
 
 | Código | Origen | Significado |
 |---|---|---|
 | 3 | `update --strict` o `sources --strict` | Alguna fuente quedó en `vacia` (0 ítems leídos: probablemente el sitio cambió y el parser dejó de funcionar) o en `error` (red, respuesta con error o `robots.txt`), en esta corrida o en la última sincronización local. |
 | 4 | `update --strict` | Falló el envío a Telegram (y ninguna fuente falló). Las notificaciones quedan `error` y se reintentan en la próxima corrida. |
-| 5 | `sources --strict --max-horas 96` | Alguna fuente de eventos habilitada no tiene datos desde hace más de 96 h: la tarea local de la Mac no está sincronizando. Conviene revisar su registro en `~/Library/Logs/notificador-estadios/sincronizar.log`. |
+| 5 | `sources --strict --max-horas 216` | Alguna fuente de eventos habilitada no tiene datos desde hace más de 9 días: la tarea local de la Mac no está sincronizando. Conviene revisar su registro en `~/Library/Logs/notificador-estadios/sincronizar.log`. |
 | otro | | Falló la corrida. |
 
 - El calendario y la base **se publican igual**: una fuente rota no frena al resto.
-- El job **`avisar`** termina en rojo con un mensaje que explica el código y GitHub envía por
-  correo el aviso de corrida fallida al dueño del repositorio (configurable en las
-  notificaciones de GitHub).
+- El job **`avisar`** deja una advertencia que explica el código en la página de la corrida. La
+  corrida queda en verde y GitHub no envía correos. Para volver a recibirlos: agregar `exit 1`
+  al final de ese paso y quitar los `continue-on-error`.
+- La muesca de la página pasa a ámbar («Sin actualizar desde hace N días») si pasan más de 9
+  días sin una publicación: es la señal de que todo dejó de correr.
 - Para ver qué fuente falló: el resumen de la corrida muestra la salida de
   `notificador sources`, el registro del paso que comprueba las fuentes nombra cada fuente con
   problemas (estado y hace cuántas horas), y el del paso de `update` muestra la tabla de
@@ -365,7 +371,7 @@ El código final de la corrida (ver «Cómo funciona la corrida diaria») puede 
   Mac»).
 - **Vigilancia de noticias.** En Actions va apagada con `NEWS_ENABLED=false`: no se consulta
   Google News desde GitHub y la fuente `google_news` figura como `deshabilitada` en esas
-  corridas. La consulta la tarea local diaria, desde la computadora del usuario; sus
+  corridas. La consulta la tarea local semanal, desde la computadora del usuario; sus
   resultados (título, medio y enlace de cada nota, y el estado `posible_cambio` del evento)
   quedan en la base de la rama pública `estado` y en el calendario publicado. Su
   `robots.txt` no permite `/rss`: la justificación de la excepción está en `docs/SOURCES.md`.
@@ -389,13 +395,13 @@ sobre la base antes de cada subida, y `scripts/instalar_ganchos.sh` instala un g
 
 - **Sin costo.** En un repositorio público, los minutos de los runners estándar
   (`ubuntu-latest`) y GitHub Pages son gratuitos. Consumo estimado, sin medir: de 1 a 3
-  minutos por corrida, con dos corridas por día (la programada y la que dispara la Mac).
+  minutos por corrida, con dos corridas por semana (la programada y la que dispara la Mac).
 - **Cron inactivo.** En repositorios públicos, GitHub desactiva los workflows programados tras
-  60 días sin actividad en el repositorio. El guardado diario en la rama `estado` cuenta como
+  60 días sin actividad en el repositorio. El guardado semanal en la rama `estado` cuenta como
   actividad. Si igual llegara el correo de aviso, se reactiva desde **Actions → Actualizar
   calendario → Enable workflow** o con `gh workflow enable actualizar.yml`.
 - **Demoras.** El cron puede demorarse o, con mucha carga, omitir una corrida (ver «Cómo
-  funciona la corrida diaria»).
+  funciona la corrida semanal»).
 - **Rama por defecto.** Los workflows programados corren solo desde `main`.
 
 ## Riesgos
@@ -407,7 +413,7 @@ sobre la base antes de cada subida, y `scripts/instalar_ganchos.sh` instala un g
   sigue leyendo la tarea local, o se deshabilita en `venues.yaml`.
 - **Dependencia de la Mac.** Si la tarea local deja de correr (Mac apagada mucho tiempo, sesión
   de `gh` vencida, copia de la tarea rota), AllAccess y ESPN se congelan en su último dato; a
-  las 96 h la corrida de GitHub termina en rojo con código 5. El registro de la tarea está en
+  los 9 días la corrida de GitHub lo deja como advertencia (código 5). El registro de la tarea está en
   `~/Library/Logs/notificador-estadios/sincronizar.log`.
 - **Código de la tarea desactualizado.** La copia de la tarea no sigue a `main` sola: después
   de cambiar el código hay que volver a correr `scripts/instalar_tarea_local.sh`.
@@ -426,7 +432,8 @@ sobre la base antes de cada subida, y `scripts/instalar_ganchos.sh` instala un g
     GitHub (por ejemplo, las del clima, que pueden volver a crearse), y la corrida siguiente
     las envía otra vez. Para evitarlo, no programar la tarea local cerca de las 06:23.
 - **Scraping frágil.** Si un sitio cambia su estructura, la fuente queda `vacia`, el job
-  `avisar` termina en rojo y hay que ajustar su adaptador.
+  `avisar` lo deja como advertencia y hay que ajustar su adaptador. Como no llegan correos,
+  conviene mirar de vez en cuando la página de la última corrida.
 - **Datos públicos.** El calendario, la página y la base son públicos. La base incluye las
   notas de noticias y los tiempos de cada corrida (dejan ver a qué hora sincronizó la
   computadora); no contiene credenciales. El aviso de la página recuerda que los datos se

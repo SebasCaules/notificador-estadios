@@ -20,7 +20,7 @@ notificaciones quedan marcadas como `omitido` en la base: quedan registradas y *
 después**, aunque luego se configure Telegram. Con Telegram, las envía agrupadas (un mensaje
 por tipo: alta, cambio, noticia, clima) y las marca como `enviado`; si el envío falla, las
 marca `error`, la corrida sigue (con `update --strict`, termina con código 4) y se reintentan
-en las corridas siguientes durante 3 días. El token nunca aparece en los mensajes de error ni
+en las corridas siguientes durante 15 días. El token nunca aparece en los mensajes de error ni
 en los registros.
 
 ### En el modo combinado (GitHub + Mac)
@@ -136,5 +136,5 @@ verificación cruzada (ver `docs/SOURCES.md`).
    `uv run notificador update --force --only full`. Debe figurar en el resumen como `ok` o
    `sin_eventos_venue`, nunca como `vacia` ni `error`.
 
-Si el plan gratuito no alcanza para una corrida por día, o la respuesta no permite
+Si el plan gratuito no alcanza para una corrida por semana, o la respuesta no permite
 identificar el estadio sin ambigüedad, conviene dejarla deshabilitada.

@@ -10,11 +10,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
+from rich.console import Console
 
 from conftest import AHORA, TZ
 from notificador import changes, db, dedup, notificaciones, pipeline
 from notificador.config import Settings
-from notificador.models import NewsItem, RawItem, SourceResult
+from notificador.models import NewsItem, RawItem, RunResumen, SourceResult
+from notificador.outputs.console import mostrar_resumen
 
 # ------------------------------------------------------------------ datos
 
@@ -387,6 +389,31 @@ def test_fusion_conserva_historial_noticias_y_avisos(conn, venue):
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+def test_fusion_borra_el_aviso_de_la_noticia_repetida(conn, venue):
+    """El id de la noticia borrada se puede reusar: su aviso callaría uno futuro."""
+    from notificador.dedup import fusionar_repetidos
+
+    queda = guardar(conn, venue, river(dia(3, 13)))
+    sobra = guardar(conn, venue, espn(dia(3, 14)))
+
+    def noticia(event_id: int, guid: str) -> int:
+        nueva = NewsItem(
+            event_id=event_id, guid=guid, titulo=guid, url="https://ejemplo.invalid", visto_en=AHORA
+        )
+        nueva = nueva.model_copy(update={"id": db.insertar_noticia(conn, nueva)})
+        evento = db.obtener_evento(conn, event_id)
+        assert notificaciones.notificar_noticia(conn, evento, nueva, AHORA) is not None
+        return nueva.id
+
+    se_queda = noticia(queda, "en-los-dos")
+    repetida = noticia(sobra, "en-los-dos")
+    fusionar_repetidos(conn, venue, AHORA)
+
+    assert {f"noticia:{se_queda}", f"noticia:{repetida}"} & claves(conn) == {f"noticia:{se_queda}"}
+    # la noticia siguiente reusa el id y se avisa igual
+    assert noticia(queda, "otra") == repetida
+
+
 def test_fusion_toma_los_participantes_de_la_fila_que_manda(conn, venue):
     from notificador.dedup import fusionar_repetidos
 
@@ -599,10 +626,13 @@ def test_actualizar_une_aunque_no_toque_ninguna_corrida(conn, venue, actualizar)
     r = actualizar(AHORA + timedelta(hours=1), force=False)
     assert r.corridas == [] and r.notificaciones_creadas == 0
     assert unico(conn).id == queda
-    (aviso,) = r.avisos
-    assert f"«River Plate vs Unión (Santa Fe)» (evento {sobra})" in aviso
-    assert f"«River Plate vs Unión» (evento {queda})" in aviso
-    assert actualizar(AHORA + timedelta(hours=2), force=False).avisos == []
+    # no es un problema de configuración: va en su propio campo, no en `avisos`
+    assert r.avisos == []
+    assert r.unidos == [
+        f"«River Plate vs Unión (Santa Fe)» (evento {sobra}) con "
+        f"«River Plate vs Unión» (evento {queda})"
+    ]
+    assert actualizar(AHORA + timedelta(hours=2), force=False).unidos == []
 
 
 def test_actualizar_une_los_que_se_acercan_en_la_corrida(conn, actualizar):
@@ -611,11 +641,20 @@ def test_actualizar_une_los_que_se_acercan_en_la_corrida(conn, actualizar):
     assert len(partidos(conn)) == 2
     r = actualizar(T1, river(dia(3, 13)), espn(dia(3, 14)))
     e = unico(conn)
-    assert cuando(e) == "13/03" and len(r.avisos) == 1
+    assert cuando(e) == "13/03" and len(r.unidos) == 1
     # el aviso de la reprogramación cuenta aunque se haya borrado el alta del repetido
     assert r.notificaciones_creadas == 1 and [c.cambio.campo for c in r.cambios] == [
         "fecha_hora_inicio"
     ]
+
+
+def test_la_consola_muestra_los_unidos_aparte_de_los_problemas():
+    par = "«River Plate vs Unión (Santa Fe)» (evento 2) con «River Plate vs Unión» (evento 1)"
+    consola = Console(record=True, width=200)
+    mostrar_resumen(RunResumen(inicio=AHORA, fin=AHORA, unidos=[par]), consola)
+    texto = consola.export_text()
+    assert "Partidos repetidos que se unieron: 1" in texto and par in texto
+    assert "problema" not in texto
 
 
 # ------------------------------------------------------------------ la temporada

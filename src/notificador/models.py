@@ -249,6 +249,8 @@ class RunResumen(BaseModel):
     # Advertencias de configuración que el resumen muestra a la vista (p. ej. ids de
     # FUENTES_OMITIDAS que no existen en venues.yaml).
     avisos: list[str] = Field(default_factory=list)
+    # Partidos repetidos que se unieron al actualizar, un par por elemento.
+    unidos: list[str] = Field(default_factory=list)
 
     @property
     def hay_fallas(self) -> bool:

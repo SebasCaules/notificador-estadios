@@ -438,6 +438,10 @@ def _fusionar(
     )
     conn.execute("UPDATE OR IGNORE news_items SET event_id = ? WHERE event_id = ?", ids)
     conn.execute("DELETE FROM notifications WHERE clave = ?", (f"alta:{borrado.id}",))
+    # Las noticias que no se pasaron se van con el evento y SQLite puede reusar su id: su
+    # aviso callaría el de una noticia futura.
+    for noticia in db.noticias_de(conn, borrado.id):
+        conn.execute("DELETE FROM notifications WHERE clave = ?", (f"noticia:{noticia.id}",))
     conn.execute("UPDATE notifications SET event_id = ? WHERE event_id = ?", ids)
     conn.execute("DELETE FROM events WHERE id = ?", (borrado.id,))
 

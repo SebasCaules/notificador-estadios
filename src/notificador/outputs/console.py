@@ -317,6 +317,15 @@ def mostrar_resumen(
             )
         )
 
+    if resumen.unidos:
+        console.print(
+            Panel(
+                Text("\n".join(f"• {par}" for par in resumen.unidos)),
+                title=f"Partidos repetidos que se unieron: {len(resumen.unidos)}",
+                border_style="blue",
+            )
+        )
+
     if not resumen.corridas:
         lineas = [Text("Nada que correr todavía.", style="bold")]
         for tipo in ("full", "watch"):

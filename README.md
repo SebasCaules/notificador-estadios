@@ -101,6 +101,7 @@ Los comandos se corren desde la raíz del repositorio (ahí están `venues.yaml`
 | `uv run notificador show <event_id>` | Detalle de un evento: fuentes, historial y noticias |
 | `uv run notificador changes` | Historial de cambios (por defecto, últimos 7 días) |
 | `uv run notificador sources` | Último resultado ejecutado de cada fuente (con `--strict`, código de salida) |
+| `uv run notificador duplicates` | Partidos que saldrían dos veces (código 6) y pares dudosos |
 | `uv run notificador export-ics` | Escribe el calendario `.ics` |
 | `uv run notificador export-json` | Escribe `public/eventos.json`, los datos que muestra la página |
 | `uv run notificador notify-test` | Prueba la configuración de Telegram |
@@ -151,6 +152,7 @@ uv run notificador show 3
 uv run notificador changes --since 7d        # también 36h, 2w
 uv run notificador sources
 uv run notificador sources --strict --max-horas 216  # código 3 o 5 si hay fuentes con problemas
+uv run notificador duplicates                # código 6 si hay partidos repetidos
 ```
 
 - `list` muestra id, fecha (día de la semana y dd/mm/aaaa), hora o «a confirmar», tipo,
@@ -162,6 +164,9 @@ uv run notificador sources --strict --max-horas 216  # código 3 o 5 si hay fuen
   con el momento de esa corrida. Así una fuente omitida hoy muestra lo que dio en la última
   sincronización local, con el detalle «se lee desde otra máquina (FUENTES_OMITIDAS)». Una
   fuente habilitada que nunca se ejecutó figura «sin corridas».
+- `duplicates` mira los partidos que se exportan. Los repetidos cortan la publicación (en el
+  workflow y en `scripts/sincronizar_local.sh`); los dudosos (nombres que no alcanzan para
+  decidir, o el mismo local con un día de diferencia o menos) solo se listan.
 
 Todas las fechas se muestran en hora de Buenos Aires.
 
@@ -215,7 +220,8 @@ Al terminar, `update` muestra (si es un `--dry-run`, lo indica arriba):
 6. **Eventos que ninguna fuente volvió a listar**: eventos futuros oficiales que ya no aparecen
    en ninguna fuente oficial. No se borran: conviene verificar si se cancelaron.
 7. **Posibles duplicados**: dos ítems del mismo día y tipo cuyos títulos no se parecen lo
-   suficiente para unirlos automáticamente.
+   suficiente para unirlos automáticamente. Los partidos guardados que resultaron ser el mismo
+   se unen solos y aparecen arriba, en «Partidos repetidos que se unieron».
 8. **Vigilancia y notificaciones**: cuántos eventos se vigilaron (noticias y clima), cuántas
    notificaciones se crearon y qué pasó con Telegram:
    - `enviado: N notificaciones en M mensajes`.
@@ -240,6 +246,7 @@ Sin `--strict`, `update` y `sources` terminan siempre con 0 (salvo un error ines
 | `update --strict` | 4 | falló el envío a Telegram y ninguna fuente falló (si aplican los dos, sale 3) |
 | `sources --strict` | 3 | el último resultado ejecutado de alguna fuente es `vacia` o `error` |
 | `sources --strict --max-horas N` | 5 | alguna fuente de eventos habilitada no tiene un resultado ejecutado en las últimas N horas (si aplican 3 y 5, sale 3) |
+| `duplicates` | 6 | hay partidos que saldrían dos veces (no necesita `--strict`) |
 
 Con `--strict`, `sources` imprime al final una línea por cada motivo (fuente, estado y hace
 cuántas horas). La antigüedad se mide con el reloj real contra el fin de esa corrida. El
@@ -324,6 +331,10 @@ Una segunda corrida inmediata no agregó nada: `events=8 event_sources=22 event_
 - Los repetidos entre fuentes se unen por día local y similitud del título («U2: The Greatest
   Show On Earth World Tour» = «U2 en Argentina»). Noches consecutivas del mismo artista son
   eventos distintos.
+- Los partidos se unen además entre días distintos, porque sin hora confirmada cada fuente pone
+  un día tentativo: mismos equipos a 3 días o menos (`tolerancia_dias_partido`) o, si los
+  nombres dejan dudas, mismo local a 1 día o menos. No se unen así los cancelados, suspendidos
+  o ya jugados, ni dos que una misma fuente lista a la vez. La hora confirmada trae su día.
 
 El detalle de cada fuente (URL, método, clave del estadio, `robots.txt`, límites) está en
 [`docs/SOURCES.md`](docs/SOURCES.md).

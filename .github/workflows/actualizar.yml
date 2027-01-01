@@ -41,6 +41,7 @@ jobs:
       contents: write
     outputs:
       codigo: ${{ steps.codigo.outputs.codigo }}
+      repetidos: ${{ steps.repetidos.outputs.codigo }}
       pagina: ${{ steps.pagina.outcome }}
     env:
       COLUMNS: "140"
@@ -198,6 +199,20 @@ jobs:
           echo "codigo=${codigo}" >> "$GITHUB_OUTPUT"
           echo "Código final de la corrida: ${codigo}."
 
+      # Con un partido repetido no se exporta ni se publica: queda la página anterior.
+      - name: Comprobar que no haya partidos repetidos
+        id: repetidos
+        run: |
+          codigo=0
+          lista="$(uv run --no-sync notificador duplicates)" || codigo=$?
+          echo "codigo=${codigo}" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$lista"
+          printf '%s\n' "$lista" | sed -n 's/^Dudoso: /::warning title=Partidos dudosos::/p'
+          if [ "$codigo" -eq 6 ]; then
+            echo "::error title=Partidos repetidos::Hay partidos que saldrían dos veces: no se exporta ni se publica."
+          fi
+          exit "$codigo"
+
       - name: Exportar el calendario y resumir
         run: |
           uv run --no-sync notificador export-ics --out public/monumental.ics
@@ -256,6 +271,7 @@ jobs:
           CODIGO: ${{ needs.actualizar.outputs.codigo }}
           PAGINA: ${{ needs.actualizar.outputs.pagina }}
           PUBLICADA: ${{ needs.publicar.outputs.publicada }}
+          REPETIDOS: ${{ needs.actualizar.outputs.repetidos }}
         run: |
           case "${CODIGO:-}" in
             0) ;;
@@ -272,6 +288,9 @@ jobs:
               echo "::warning title=Falló la corrida::La actualización falló (código ${CODIGO:-desconocido}). Revise el registro del job actualizar."
               ;;
           esac
+          if [ "${REPETIDOS:-}" = "6" ]; then
+            echo "::warning title=Partidos repetidos::Código 6: hay partidos que saldrían dos veces y no se publicó. El paso «Comprobar que no haya partidos repetidos» del job actualizar dice cuáles."
+          fi
           if [ "${PAGINA:-}" != "success" ]; then
             echo "::warning title=Página sin preparar::El job actualizar no llegó a preparar la página: sigue publicada la versión anterior. Revise su registro."
           elif [ "${PUBLICADA:-}" != "success" ]; then

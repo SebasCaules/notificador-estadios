@@ -15,7 +15,8 @@
 #      existe, sigue con la base local.
 #   2. Corre todas las fuentes y las noticias sobre esa base:
 #      DB_PATH=data/notificador.db TELEGRAM_DIFERIR=true notificador update --force
-#      (las notificaciones quedan pendientes y las envía la corrida de GitHub).
+#      (las notificaciones quedan pendientes y las envía la corrida de GitHub). Después corre
+#      notificador duplicates: con partidos repetidos (código 6) falla sin subir nada.
 #   3. Hace una única copia compactada de la base (VACUUM INTO) y audita esa copia y su volcado
 #      de texto con scripts/auditar_secretos.sh.
 #   4. Sube ESA misma copia a la rama estado como un único commit que reemplaza al anterior, con
@@ -349,6 +350,17 @@ actualizar_base() {
   registrar "Actualización terminada."
 }
 
+# Un partido repetido no llega a la base compartida: desde ahí saldría dos veces publicado.
+comprobar_repetidos() {
+  local cod
+  registrar "Paso 2: comprobando que no haya partidos repetidos..."
+  DB_PATH="$BASE" uv run --frozen notificador duplicates
+  cod=$?
+  if [ "$cod" -ne 0 ]; then
+    fallar "notificador duplicates terminó con código $cod (6 = partidos repetidos); no se sube nada." "$cod"
+  fi
+}
+
 # 3. Una sola copia compactada: se audita y es la que se sube.
 auditar_copia() {
   local destino comilla
@@ -406,6 +418,7 @@ subir_copia() {
 ciclo() {
   traer_base
   actualizar_base
+  comprobar_repetidos
   auditar_copia
   subir_copia
 }

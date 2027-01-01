@@ -41,6 +41,8 @@ mano») y cada vez que lo dispara la tarea local. Nunca hay dos corridas a la ve
    5. Comprueba las fuentes con
       `notificador sources --strict --max-horas "$MAX_HORAS_SIN_DATOS"`
       (`MAX_HORAS_SIN_DATOS: "216"`, 9 días); su código cuenta solo si `update` terminó con 0.
+      Después corre `notificador duplicates`: con partidos repetidos (código 6) el job se corta
+      ahí, sin exportar ni publicar; los pares dudosos quedan como advertencia.
    6. Exporta `public/monumental.ics` y `public/eventos.json` (los datos que muestra la
       página) y agrega al resumen de la corrida (la página de la
       corrida en la pestaña **Actions**) la salida de `notificador list --days 365` y de
@@ -171,7 +173,8 @@ como «Paso 1» a «Paso 5». Antes de ellos hay dos preparativos sin número:
    o para imponer la base local sobre la compartida).
 2. **Actualiza:** corre `notificador update --force` con **todas** las fuentes, el clima y la
    vigilancia de noticias, y con `TELEGRAM_DIFERIR=true`. Si `update` termina con error, se
-   detiene **sin subir nada**.
+   detiene **sin subir nada**. Lo mismo si después `notificador duplicates` encuentra partidos
+   repetidos.
 3. **Audita lo que va a subir:** hace una sola copia compactada de la base (`VACUUM INTO`) en
    un directorio temporal, saca su volcado de texto (`sqlite3 .dump`) y corre
    `scripts/auditar_secretos.sh --dir` sobre ese directorio. Si encuentra algo, se detiene
@@ -351,9 +354,11 @@ El código final de la corrida (ver «Cómo funciona la corrida semanal») puede
 | 3 | `update --strict` o `sources --strict` | Alguna fuente quedó en `vacia` (0 ítems leídos: probablemente el sitio cambió y el parser dejó de funcionar) o en `error` (red, respuesta con error o `robots.txt`), en esta corrida o en la última sincronización local. |
 | 4 | `update --strict` | Falló el envío a Telegram (y ninguna fuente falló). Las notificaciones quedan `error` y se reintentan en la próxima corrida. |
 | 5 | `sources --strict --max-horas 216` | Alguna fuente de eventos habilitada no tiene datos desde hace más de 9 días: la tarea local de la Mac no está sincronizando. Conviene revisar su registro en `~/Library/Logs/notificador-estadios/sincronizar.log`. |
+| 6 | `duplicates` | Hay partidos que saldrían dos veces. **No se exporta ni se publica**: queda la página anterior. El job lo expone aparte, como `repetidos`; la Mac no sube la base. |
 | otro | | Falló la corrida. |
 
-- El calendario y la base **se publican igual**: una fuente rota no frena al resto.
+- Salvo con el código 6, el calendario y la base **se publican igual**: una fuente rota no
+  frena al resto.
 - El job **`avisar`** deja una advertencia que explica el código en la página de la corrida. La
   corrida queda en verde y GitHub no envía correos. Para volver a recibirlos: agregar `exit 1`
   al final de ese paso y quitar los `continue-on-error`.

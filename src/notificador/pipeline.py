@@ -308,17 +308,12 @@ def _unir_repetidos(
     resumen: RunResumen,
     ultimo_ok: dict[str, datetime] | None = None,
 ) -> None:
-    """Une los partidos repetidos y deja en `resumen.avisos` cuáles fueron."""
+    """Une los partidos repetidos y deja en `resumen.unidos` cuáles fueron."""
     titulos = {e.id: e.titulo for e in db.listar_eventos(conn, venue_id=venue.id)}
-    unidos = dedup.fusionar_repetidos(conn, venue, ahora, ultimo_ok)
-    if unidos:
-        resumen.avisos.append(
-            "Partidos repetidos que se unieron: "
-            + "; ".join(
-                f"«{titulos[borrado]}» (evento {borrado}) con «{titulos[queda]}» (evento {queda})"
-                for queda, borrado in unidos
-            )
-        )
+    resumen.unidos.extend(
+        f"«{titulos[borrado]}» (evento {borrado}) con «{titulos[queda]}» (evento {queda})"
+        for queda, borrado in dedup.fusionar_repetidos(conn, venue, ahora, ultimo_ok)
+    )
 
 
 def _detalle_cambios(conn: sqlite3.Connection, ids: list[int]) -> list[CambioDetalle]:
@@ -372,7 +367,7 @@ def actualizar(
     La corrida full no ejecuta las fuentes de `settings.lista_fuentes_omitidas()`; los
     ids que no existen en venues.yaml se informan en `resumen.avisos`.
     Al empezar (aunque no toque ninguna corrida) y después de consolidar se unen los
-    partidos que quedaron repetidos en la base; los que se unieron van a `resumen.avisos`.
+    partidos que quedaron repetidos en la base; los que se unieron van a `resumen.unidos`.
     Con `settings.telegram_diferir` no se despacha nada: las notificaciones quedan
     `pendiente` para otra corrida. Aunque no toque ninguna corrida, se despachan las
     notificaciones pendientes (las que dejó una corrida con Telegram diferido). Con

@@ -1,6 +1,7 @@
 """Interfaz de línea de comandos: `uv run notificador <comando>`.
 
-Comandos: update, list, show, changes, sources, export-ics, export-json, notify-test.
+Comandos: update, list, show, changes, sources, duplicates, export-ics, export-json,
+notify-test.
 La configuración sale de `.env` / variables de entorno (`config.Settings`) y de
 `venues.yaml`. Todas las fechas se muestran en hora de Buenos Aires.
 """
@@ -16,10 +17,10 @@ import typer
 from rich.console import Console
 from rich.text import Text
 
-from notificador import db, fechas
+from notificador import db, dedup, fechas
 from notificador.config import ConfigError, Settings, get_settings, get_venue
 from notificador.http import HttpClient
-from notificador.models import Venue
+from notificador.models import Event, Venue
 from notificador.outputs import console as salida
 from notificador.outputs import telegram
 
@@ -31,10 +32,11 @@ app = typer.Typer(
 )
 
 
-# Códigos de salida con --strict.
+# Códigos de salida (los de update y sources, solo con --strict).
 SALIDA_FUENTES_CON_FALLA = 3  # update/sources: alguna fuente `vacia` o `error`
 SALIDA_TELEGRAM_CON_ERROR = 4  # update: falló el envío a Telegram (sin fuentes con falla)
 SALIDA_FUENTES_SIN_DATOS = 5  # sources --max-horas N: fuente sin resultado reciente
+SALIDA_PARTIDOS_REPETIDOS = 6  # duplicates: hay partidos que saldrían dos veces
 
 ESTADOS_CON_FALLA = ("vacia", "error")
 
@@ -348,6 +350,34 @@ def sources(
     if SALIDA_FUENTES_CON_FALLA in codigos:
         raise typer.Exit(SALIDA_FUENTES_CON_FALLA)
     raise typer.Exit(SALIDA_FUENTES_SIN_DATOS)
+
+
+def _partido_txt(evento: Event) -> str:
+    fecha = salida.fecha_hora_txt(evento.fecha_hora_inicio, evento.hora_confirmada)
+    return f"«{evento.titulo}», {fecha}, evento {evento.id}"
+
+
+@app.command()
+def duplicates() -> None:
+    """Partidos que saldrían dos veces (código 6) y pares dudosos que conviene mirar."""
+    console = _consola()
+    settings = _settings(console)
+    venue = _venue(console)
+    conn = db.conectar(settings.db_path)
+    try:
+        repetidos, dudosos = dedup.partidos_repetidos(conn, venue, fechas.ahora_local())
+    finally:
+        conn.close()
+    if not (repetidos or dudosos):
+        console.print(Text("No hay partidos repetidos ni dudosos.", style="bold green"))
+        return
+    # Un par por renglón, sin cortes: el workflow convierte en advertencia cada «Dudoso: ».
+    for rotulo, estilo, pares in (("Repetido", "bold red", repetidos), ("Dudoso", "yellow", dudosos)):
+        for a, b in pares:
+            linea = f"{rotulo}: {_partido_txt(a)} / {_partido_txt(b)}"
+            console.print(Text(linea, style=estilo), soft_wrap=True)
+    if repetidos:
+        raise typer.Exit(SALIDA_PARTIDOS_REPETIDOS)
 
 
 @app.command("export-ics")

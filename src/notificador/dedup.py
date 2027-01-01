@@ -352,6 +352,8 @@ def consolidar(
             creadores[event_id] = item
             for evento, s in debajo:
                 resultado.posibles_duplicados.append(_aviso_duplicado(item, evento, s, event_id))
+        if item.tipo == "partido":
+            changes.anotar_dia_dejado(conn, event_id, item, ahora)
         db.upsert_fuente(conn, event_id, item, hash_item(item), ahora)
         if event_id not in items_por_evento:
             items_por_evento[event_id] = []

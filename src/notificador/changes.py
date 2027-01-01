@@ -17,7 +17,7 @@ import sqlite3
 from datetime import date, datetime, timedelta
 
 from notificador import db, notificaciones
-from notificador.fechas import TZ, iso
+from notificador.fechas import TZ, desde_iso, iso
 from notificador.models import Event, EventSource, NewsItem, RawItem, RiesgoClima, Venue
 
 # Prioridad de una fuente que no figura en venues.yaml: la última de todas.
@@ -181,11 +181,14 @@ def _aplicar(
     # a pocos días trae también su día.
     tolerancia = venue.dedup.tolerancia_dias_partido if evento.tipo == "partido" else 0
     dia = dia_local(lider.fecha_hora_reportada)
+    dejados = _dias_dejados(conn, event_id, lider.fuente) - {dia}
     con_hora = next(
         (
             f
             for f in nivel
-            if f.hora_confirmada and _dias_entre(f.fecha_hora_reportada, dia) <= tolerancia
+            if f.hora_confirmada
+            and _dias_entre(f.fecha_hora_reportada, dia) <= tolerancia
+            and dia_local(f.fecha_hora_reportada) not in dejados
         ),
         None,
     )
@@ -205,9 +208,11 @@ def _aplicar(
     )
     if not hora_confirmada and evento.hora_confirmada:
         # Nunca se pierde una hora conocida si el día no cambió, o si el cambio es un
-        # ajuste y alguna fila (aunque hoy no sea vigente) sigue informando ese día.
+        # ajuste y alguna fila (aunque hoy no sea vigente) sigue informando ese día, salvo
+        # que lo haya dejado la fuente que manda.
         if dia == dia_anterior or (
             ajuste
+            and dia_anterior not in dejados
             and any(
                 dia_local(f.fecha_hora_reportada) == dia_anterior
                 for f in db.fuentes_de(conn, event_id)
@@ -274,6 +279,37 @@ def _aplicar(
         ids_cambio.append(_registrar(conn, event_id, campo, anterior, nuevo, fuente, ahora))
     _notificar_cambios(conn, event_id, ids_cambio, ahora)
     return ids_cambio
+
+
+def anotar_dia_dejado(
+    conn: sqlite3.Connection, event_id: int, item: RawItem, ahora: datetime
+) -> None:
+    """Deja en el historial (sin avisar) que una fuente dejó un día que había dado por firme.
+
+    Se llama antes de guardar el ítem. Un día es firme si la fuente le había puesto hora o si
+    el partido está suspendido o cancelado. Otra fuente desactualizada puede seguir informando
+    ese día durante semanas: la anotación evita que la fecha vuelva atrás.
+    """
+    previa = db.buscar_fuente(conn, item.fuente, item.id_externo)
+    if previa is None or dia_local(previa.fecha_hora_reportada) == dia_local(item.inicio):
+        return
+    evento = db.obtener_evento(conn, event_id)
+    estados = {evento.estado} | {f.estado_reportado for f in db.fuentes_de(conn, event_id)}
+    if previa.hora_confirmada:
+        dejado = previa.fecha_hora_reportada
+    elif estados & {"suspendido", "cancelado"}:
+        dejado = evento.fecha_hora_inicio
+    else:
+        return
+    _registrar(conn, event_id, "dia_dejado", iso(dejado), iso(item.inicio), item.fuente, ahora)
+
+
+def _dias_dejados(conn: sqlite3.Connection, event_id: int, fuente: str) -> set[date]:
+    return {
+        dia_local(desde_iso(c.valor_anterior))
+        for c in db.cambios_de(conn, event_id)
+        if c.campo == "dia_dejado" and c.fuente == fuente
+    }
 
 
 def _campos_de_items(

@@ -342,6 +342,18 @@ def test_dudosos_mismo_local_a_un_dia_con_otro_rival(conn, venue):
     assert repetidos == [] and [(x.id, y.id) for x, y in dudosos] == [(a, b)]
 
 
+def test_si_la_duda_es_el_local_no_se_une(conn, venue):
+    guardar(conn, venue, river(dia(3, 10), local="Gimnasia"))
+    guardar(conn, venue, espn(dia(3, 11), local="Gimnasia La Plata"))
+    assert dedup.fusionar_repetidos(conn, venue, AHORA) == []
+
+
+def test_dos_partidos_seguidos_de_una_misma_fuente_no_son_dudosos(conn, venue):
+    guardar(conn, venue, espn(dia(3, 10), rival="Banfield", id_externo="e1"))
+    guardar(conn, venue, espn(dia(3, 11), rival="Huracán", id_externo="e2"))
+    assert dedup.partidos_repetidos(conn, venue, AHORA) == ([], [])
+
+
 def test_partidos_repetidos_mira_lo_que_se_exporta(conn, venue):
     from notificador.dedup import partidos_repetidos
 
@@ -524,6 +536,97 @@ def test_una_postergacion_larga_no_la_tapa_la_hora_vieja(conn, venue):
     assert cuando(e) == "10/03" and e.estado == "reprogramado"
 
 
+def test_una_postergacion_corta_no_la_tapa_la_hora_vieja(conn, venue):
+    """River lo pasa dos días sin hora; ESPN, caída, conserva la fecha vieja."""
+    sabado = dia(3, 13, 21)
+    consolidar(conn, venue, AHORA, river(sabado, hora=True), espn(sabado, hora=True))
+    for ahora in (T1, T2):  # tampoco vuelve en la corrida siguiente
+        consolidar(conn, venue, ahora, river(dia(3, 15)), caidas=("espn",))
+        e = unico(conn)
+        assert cuando(e) == "15/03" and e.estado == "reprogramado"
+
+
+def test_la_fecha_que_se_dejo_no_vuelve(conn, venue):
+    sabado = dia(3, 13, 21)
+    consolidar(conn, venue, AHORA, river(sabado, hora=True), espn(sabado, hora=True))
+    consolidar(conn, venue, T1, river(dia(3, 20)), espn(sabado, hora=True))
+    consolidar(conn, venue, T2, river(dia(3, 16)), espn(sabado, hora=True))
+    assert cuando(unico(conn)) == "16/03"
+
+
+def test_un_dia_que_se_dejo_vuelve_si_la_fuente_lo_informa_de_nuevo(conn, venue):
+    """ESPN lo pasa del domingo al lunes y otra vez al domingo; River sigue sin hora."""
+    sabado = river(dia(3, 13))
+    consolidar(conn, venue, AHORA, sabado, espn(dia(3, 14, 21), hora=True))
+    consolidar(conn, venue, T1, sabado, espn(dia(3, 15, 21), hora=True))
+    for ahora in (T2, T2 + timedelta(days=7)):  # y se queda en la corrida siguiente
+        consolidar(conn, venue, ahora, sabado, espn(dia(3, 14, 19), hora=True))
+        assert cuando(unico(conn)) == "14/03 19:00"
+    consolidar(conn, venue, T2 + timedelta(days=14), sabado, caidas=("espn",))
+    assert cuando(unico(conn)) == "14/03 19:00"
+
+
+def test_un_dia_que_se_dejo_vuelve_cuando_la_fuente_le_pone_hora(conn, venue):
+    sabado = river(dia(3, 13))
+    consolidar(conn, venue, AHORA, sabado, espn(dia(3, 14, 21), hora=True))
+    consolidar(conn, venue, T1, sabado, espn(dia(3, 15, 21), hora=True))
+    consolidar(conn, venue, T2, sabado, espn(dia(3, 14)))
+    consolidar(conn, venue, T2 + timedelta(days=7), sabado, espn(dia(3, 14, 21), hora=True))
+    assert cuando(unico(conn)) == "14/03 21:00"
+
+
+def test_la_otra_fuente_llega_tarde_con_la_fecha_que_se_dejo(conn, venue):
+    """River confirma el sábado y lo posterga; recién después ESPN confirma ese sábado."""
+    sabado = dia(3, 13, 21)
+    consolidar(conn, venue, AHORA, river(sabado, hora=True), espn(dia(3, 14)))
+    for ahora in (T1, T2):
+        consolidar(conn, venue, ahora, river(dia(3, 15)), espn(sabado, hora=True))
+        assert cuando(unico(conn)) == "15/03"
+
+
+def test_dos_cambios_de_la_que_manda_con_la_otra_desactualizada(conn, venue):
+    sabado = dia(3, 13, 21)
+    consolidar(conn, venue, AHORA, river(sabado, hora=True), espn(sabado, hora=True))
+    consolidar(conn, venue, T1, river(dia(3, 15, 21), hora=True), caidas=("espn",))
+    consolidar(conn, venue, T2, river(dia(3, 16)), caidas=("espn",))
+    assert cuando(unico(conn)) == "16/03"
+
+
+def test_las_dos_cambian_y_la_otra_vuelve_al_dia_que_solo_ella_informo(conn, venue):
+    viernes = dia(3, 12, 20)
+    consolidar(conn, venue, AHORA, river(dia(3, 13)), espn(dia(3, 14, 21), hora=True))
+    consolidar(conn, venue, T1, river(viernes, hora=True), espn(viernes, hora=True))
+    consolidar(conn, venue, T2, river(dia(3, 13)), espn(dia(3, 14, 21), hora=True))
+    assert cuando(unico(conn)) == "14/03 21:00"
+
+
+def test_la_que_manda_vuelve_al_dia_que_dejo(conn, venue):
+    sabado = dia(3, 13, 21)
+    consolidar(conn, venue, AHORA, river(sabado, hora=True), espn(sabado, hora=True))
+    consolidar(conn, venue, T1, river(dia(3, 15)), espn(dia(3, 15)))
+    consolidar(conn, venue, T2, river(dia(3, 13)), espn(sabado, hora=True))
+    assert cuando(unico(conn)) == "13/03 21:00"
+
+
+def test_la_fusion_conserva_los_dias_dejados(conn, venue):
+    """River, en el evento que se borra, dejó el 18; ESPN llega después con el 18."""
+    consolidar(conn, venue, AHORA, espn(dia(3, 13, 21), hora=True))
+    consolidar(conn, venue, AHORA, river(dia(3, 18, 21), hora=True), espn(dia(3, 13, 21), hora=True))
+    consolidar(conn, venue, T1, river(dia(3, 20)), espn(dia(3, 13, 21), hora=True))
+    consolidar(conn, venue, T2, river(dia(3, 20)), espn(dia(3, 18, 21), hora=True))
+    dedup.fusionar_repetidos(conn, venue, T2)
+    assert cuando(unico(conn)) == "20/03"
+
+
+def test_la_fecha_nueva_de_un_suspendido_no_la_tapa_la_otra_fuente(conn, venue):
+    viejo = espn(dia(3, 14, 21), hora=True, estado="suspendido")
+    consolidar(conn, venue, AHORA, river(dia(3, 13)), espn(dia(3, 14, 21), hora=True))
+    consolidar(conn, venue, T1, river(dia(3, 13)), viejo)
+    consolidar(conn, venue, T2, river(dia(3, 16)), viejo)
+    e = unico(conn)
+    assert cuando(e) == "16/03" and "fecha_hora_inicio" in campos(conn, e.id)
+
+
 def test_con_hora_a_con_hora_es_reprogramado(conn, venue):
     consolidar(conn, venue, AHORA, river(dia(3, 13, 21), hora=True))
     consolidar(conn, venue, T1, river(dia(3, 14, 17), hora=True))
@@ -540,7 +643,7 @@ def test_la_fecha_nueva_de_un_suspendido_es_reprogramado(conn, venue, estado, ho
     consolidar(conn, venue, T2, river(dia(3, 15, 21 if hora else 0), hora=hora))
     e = unico(conn)
     assert e.estado == "reprogramado" and e.hora_confirmada == hora
-    assert campos(conn, e.id) == ["estado", "fecha_hora_inicio"]
+    assert campos(conn, e.id) == ["estado", "dia_dejado", "fecha_hora_inicio"]
 
 
 def test_un_recital_que_cambia_de_dia_sigue_siendo_reprogramado(conn, venue):
@@ -550,6 +653,18 @@ def test_un_recital_que_cambia_de_dia_sigue_siendo_reprogramado(conn, venue):
     dedup.consolidar(conn, [movido], venue, T1)
     (e,) = db.listar_eventos(conn)
     assert e.estado == "reprogramado"
+
+
+def test_la_hora_de_un_recital_no_trae_otro_dia(conn, venue):
+    (show, *_) = recitales()
+    otra = show.model_copy(
+        update={"fuente": "df_entertainment", "inicio": show.inicio.replace(hour=21), "hora_confirmada": True}
+    )
+    dedup.consolidar(conn, [show, otra], venue, AHORA)
+    movido = show.model_copy(update={"inicio": show.inicio + timedelta(days=2)})
+    dedup.consolidar(conn, [movido, otra], venue, T1)
+    (e,) = db.listar_eventos(conn)
+    assert e.fecha_hora_inicio == movido.inicio and e.estado == "reprogramado"
 
 
 # ------------------------------------------------------------------ finalizados

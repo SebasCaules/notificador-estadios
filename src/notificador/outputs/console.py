@@ -66,6 +66,7 @@ ETIQUETA_CAMPO = {
     "hora": "hora",
     "estado": "estado",
     "confianza": "confianza",
+    "dia_dejado": "día dejado",
 }
 
 LEYENDA_ITEMS = (

@@ -154,7 +154,7 @@ class EventSource(BaseModel):
 class EventChange(BaseModel):
     id: int
     event_id: int
-    campo: str  # alta | fecha_hora_inicio | hora | estado | confianza
+    campo: str  # alta | fecha_hora_inicio | hora | estado | confianza | dia_dejado
     valor_anterior: str | None = None
     valor_nuevo: str | None = None
     fuente: str

@@ -444,6 +444,9 @@ def actualizar(
                 },
             )
 
+        # La vigilancia pudo dar por terminados otros partidos: se mira lo mismo que mirará
+        # `duplicates`.
+        _unir_repetidos(conn, venue, ahora, resumen)
         # Por clave y no por cantidad: unir repetidos también borra notificaciones.
         resumen.notificaciones_creadas = len(_claves_notificaciones(conn) - notifs_antes)
         if dry_run:

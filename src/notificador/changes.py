@@ -25,6 +25,10 @@ PRIORIDAD_DESCONOCIDA = 1000
 
 ESTADOS_OFICIALES = ("cancelado", "suspendido", "reprogramado")
 
+# Estados de fuente que significan "respondió bien": sus filas no refrescadas hoy
+# dejan de ser vigentes.
+ESTADOS_RESPONDIO = ("ok", "sin_eventos_venue")
+
 
 # ------------------------------------------------------------------ utilidades
 
@@ -52,8 +56,25 @@ def dia_local(dt: datetime) -> date:
     return dt.astimezone(TZ).date()
 
 
+def _dias_entre(dt: datetime, dia: date) -> int:
+    return abs((dia_local(dt) - dia).days)
+
+
 def _medianoche(dia: date) -> datetime:
     return datetime(dia.year, dia.month, dia.day, tzinfo=TZ)
+
+
+def ultimo_ok_guardado(conn: sqlite3.Connection) -> dict[str, datetime]:
+    """Última vez que respondió bien cada fuente, según la base.
+
+    Es el máximo entre lo último visto en sus filas y la `referencia` de la última
+    corrida full en que respondió: si en esa corrida ya no listó un evento, sus filas
+    viejas de ese evento no vuelven a contar.
+    """
+    ultimo_ok = db.ultima_vista_por_fuente(conn)
+    for fuente, referencia in db.referencias_por_fuente(conn, ESTADOS_RESPONDIO).items():
+        ultimo_ok[fuente] = max(referencia, ultimo_ok.get(fuente, referencia))
+    return ultimo_ok
 
 
 def filas_vigentes(
@@ -155,21 +176,44 @@ def _aplicar(
     lider = nivel[0]
 
     # Día: el de la fila que manda. Hora: la de la fila de menor prioridad con hora
-    # confirmada para ese mismo día; si ninguna la tiene, 00:00 sin hora.
+    # confirmada para ese mismo día; si ninguna la tiene, 00:00 sin hora. En un partido
+    # el día sin hora es tentativo (cada fuente pone el suyo), así que una hora confirmada
+    # a pocos días trae también su día.
+    tolerancia = venue.dedup.tolerancia_dias_partido if evento.tipo == "partido" else 0
     dia = dia_local(lider.fecha_hora_reportada)
     con_hora = next(
-        (f for f in nivel if f.hora_confirmada and dia_local(f.fecha_hora_reportada) == dia),
+        (
+            f
+            for f in nivel
+            if f.hora_confirmada and _dias_entre(f.fecha_hora_reportada, dia) <= tolerancia
+        ),
         None,
     )
     if con_hora is not None:
         inicio, hora_confirmada = con_hora.fecha_hora_reportada.astimezone(TZ), True
+        dia = dia_local(inicio)
     else:
         inicio, hora_confirmada = _medianoche(dia), False
 
     dia_anterior = dia_local(evento.fecha_hora_inicio)
-    if not hora_confirmada and evento.hora_confirmada and dia == dia_anterior:
-        # Nunca se pierde una hora conocida si el día no cambió.
-        inicio, hora_confirmada = evento.fecha_hora_inicio, True
+    # Un cambio corto de un partido puede ser solo la fecha tentativa que se afina. Si
+    # estaba suspendido o cancelado, es siempre una fecha nueva.
+    ajuste = (
+        evento.tipo == "partido"
+        and evento.estado not in ("suspendido", "cancelado")
+        and _dias_entre(evento.fecha_hora_inicio, dia) <= tolerancia
+    )
+    if not hora_confirmada and evento.hora_confirmada:
+        # Nunca se pierde una hora conocida si el día no cambió, o si el cambio es un
+        # ajuste y alguna fila (aunque hoy no sea vigente) sigue informando ese día.
+        if dia == dia_anterior or (
+            ajuste
+            and any(
+                dia_local(f.fecha_hora_reportada) == dia_anterior
+                for f in db.fuentes_de(conn, event_id)
+            )
+        ):
+            inicio, hora_confirmada, dia = evento.fecha_hora_inicio, True, dia_anterior
 
     estado = evento.estado
     ids_cambio: list[int] = []
@@ -179,7 +223,7 @@ def _aplicar(
     cambia_hora = (
         evento.hora_confirmada and hora_confirmada and inicio != evento.fecha_hora_inicio
     )
-    if cambia_dia or cambia_hora:
+    if (cambia_dia or cambia_hora) and not (ajuste and not evento.hora_confirmada):
         fuente = con_hora.fuente if con_hora is not None else lider.fuente
         pendientes.append(
             ("fecha_hora_inicio", iso(evento.fecha_hora_inicio), iso(inicio), fuente)
@@ -189,6 +233,14 @@ def _aplicar(
     elif not evento.hora_confirmada and hora_confirmada:
         fuente = con_hora.fuente if con_hora is not None else lider.fuente
         pendientes.append(("hora", iso(evento.fecha_hora_inicio), iso(inicio), fuente))
+
+    if ajuste and estado == "finalizado" and inicio != evento.fecha_hora_inicio:
+        # Se dio por jugado en una fecha tentativa y la nueva todavía no pasó.
+        movido = evento.model_copy(
+            update={"fecha_hora_inicio": inicio, "hora_confirmada": hora_confirmada}
+        )
+        if _fin_segun_filas(conn, movido, venue) >= ahora:
+            estado = "confirmado"
 
     # Estado informado por una fuente oficial vigente (la de menor prioridad que lo informe).
     reporte = next((f for f in oficiales if f.estado_reportado in ESTADOS_OFICIALES), None)
@@ -266,6 +318,20 @@ def _fin_estimado(evento: Event, venue: Venue) -> datetime:
     return _medianoche(dia_local(evento.fecha_hora_inicio) + timedelta(days=1)) + duracion
 
 
+def _fin_segun_filas(conn: sqlite3.Connection, evento: Event, venue: Venue) -> datetime:
+    """`_fin_estimado`, salvo en un partido sin hora confirmada: cada fuente informa su día
+    tentativo, así que termina después del más tardío (dentro de la tolerancia)."""
+    fin = _fin_estimado(evento, venue)
+    if evento.tipo != "partido" or evento.hora_confirmada:
+        return fin
+    dia = dia_local(evento.fecha_hora_inicio)
+    demoras = [
+        dia_local(f.fecha_hora_reportada) - dia for f in db.fuentes_de(conn, evento.id)
+    ]
+    tolerancia = timedelta(days=venue.dedup.tolerancia_dias_partido)
+    return fin + max((d for d in demoras if timedelta(0) <= d <= tolerancia), default=timedelta(0))
+
+
 def marcar_finalizados(conn: sqlite3.Connection, venue: Venue, ahora: datetime) -> list[int]:
     """Pasa a `finalizado` los eventos ya terminados (no finalizados ni cancelados).
 
@@ -276,7 +342,7 @@ def marcar_finalizados(conn: sqlite3.Connection, venue: Venue, ahora: datetime) 
     for evento in db.listar_eventos(conn, venue_id=venue.id):
         if evento.estado in ("finalizado", "cancelado"):
             continue
-        if _fin_estimado(evento, venue) < ahora:
+        if _fin_segun_filas(conn, evento, venue) < ahora:
             db.actualizar_evento(conn, evento.id, ahora, estado="finalizado")
             _registrar(conn, evento.id, "estado", evento.estado, "finalizado", "sistema", ahora)
             marcados.append(evento.id)

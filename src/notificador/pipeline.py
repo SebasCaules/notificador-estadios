@@ -51,9 +51,7 @@ ESTADOS_VIGILADOS = ["confirmado", "posible_cambio", "reprogramado"]
 FUENTE_NOTICIAS = "google_news"
 FUENTE_CLIMA = "open_meteo"
 
-# Estados de fuente que significan "respondió bien": sus filas no refrescadas hoy
-# dejan de ser vigentes.
-ESTADOS_RESPONDIO = ("ok", "sin_eventos_venue")
+ESTADOS_RESPONDIO = changes.ESTADOS_RESPONDIO
 
 # Detalle de una fuente habilitada que no se ejecutó por la variable FUENTES_OMITIDAS.
 DETALLE_OMITIDA = "omitida por configuración (FUENTES_OMITIDAS)"
@@ -154,19 +152,11 @@ def _correr_full(
 
     # Filas vigentes: las fuentes que respondieron bien hoy solo cuentan con lo que
     # listaron hoy; las caídas y las omitidas conservan lo que informaron la última vez
-    # que respondieron bien. Esa vez es el máximo entre lo último visto en sus filas y
-    # la `referencia` de la última corrida full en que respondió: si en esa corrida ya
-    # no listó un evento, sus filas viejas de ese evento no vuelven a contar.
-    ultimo_ok = db.ultima_vista_por_fuente(conn)
-    referencias = db.referencias_por_fuente(conn, ESTADOS_RESPONDIO)
+    # que respondieron bien.
+    ultimo_ok = changes.ultimo_ok_guardado(conn)
     for res in resultados:
         if res.estado in ESTADOS_RESPONDIO:
             ultimo_ok[res.fuente] = ahora
-            continue
-        referencia = referencias.get(res.fuente)
-        previo = ultimo_ok.get(res.fuente)
-        if referencia is not None and (previo is None or referencia > previo):
-            ultimo_ok[res.fuente] = referencia
 
     consolidacion = dedup.consolidar(conn, items, venue, ahora, ultimo_ok)
     changes.marcar_finalizados(conn, venue, ahora)
@@ -307,8 +297,28 @@ def correr_watch(
 # ------------------------------------------------------------------ actualizar
 
 
-def _contar_notificaciones(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COUNT(*) FROM notifications").fetchone()[0]
+def _claves_notificaciones(conn: sqlite3.Connection) -> set[str]:
+    return {fila["clave"] for fila in conn.execute("SELECT clave FROM notifications")}
+
+
+def _unir_repetidos(
+    conn: sqlite3.Connection,
+    venue: Venue,
+    ahora: datetime,
+    resumen: RunResumen,
+    ultimo_ok: dict[str, datetime] | None = None,
+) -> None:
+    """Une los partidos repetidos y deja en `resumen.avisos` cuáles fueron."""
+    titulos = {e.id: e.titulo for e in db.listar_eventos(conn, venue_id=venue.id)}
+    unidos = dedup.fusionar_repetidos(conn, venue, ahora, ultimo_ok)
+    if unidos:
+        resumen.avisos.append(
+            "Partidos repetidos que se unieron: "
+            + "; ".join(
+                f"«{titulos[borrado]}» (evento {borrado}) con «{titulos[queda]}» (evento {queda})"
+                for queda, borrado in unidos
+            )
+        )
 
 
 def _detalle_cambios(conn: sqlite3.Connection, ids: list[int]) -> list[CambioDetalle]:
@@ -361,6 +371,8 @@ def actualizar(
 
     La corrida full no ejecuta las fuentes de `settings.lista_fuentes_omitidas()`; los
     ids que no existen en venues.yaml se informan en `resumen.avisos`.
+    Al empezar (aunque no toque ninguna corrida) y después de consolidar se unen los
+    partidos que quedaron repetidos en la base; los que se unieron van a `resumen.avisos`.
     Con `settings.telegram_diferir` no se despacha nada: las notificaciones quedan
     `pendiente` para otra corrida. Aunque no toque ninguna corrida, se despachan las
     notificaciones pendientes (las que dejó una corrida con Telegram diferido). Con
@@ -385,11 +397,13 @@ def actualizar(
         aviso = _aviso_omitidas_desconocidas(omitidas, venue)
         if aviso:
             resumen.avisos.append(aviso)
-        notifs_antes = _contar_notificaciones(conn)
+        _unir_repetidos(conn, venue, ahora, resumen)
+        notifs_antes = _claves_notificaciones(conn)
 
         if "full" in corridas:
             run_id = db.iniciar_run(conn, "full", momento())
             fuentes, consolidacion, ultimo_ok = _correr_full(conn, venue, http, ahora, omitidas)
+            _unir_repetidos(conn, venue, ahora, resumen, ultimo_ok)
             no_listados = changes.eventos_no_listados(conn, venue, ahora, ultimo_ok)
             resumen.fuentes.extend(fuentes)
             resumen.nuevos = _eventos(conn, consolidacion.nuevos)
@@ -404,7 +418,7 @@ def actualizar(
                     # `ahora` exacto con que se sellaron las filas (texto de la base).
                     "referencia": db.texto_de_fecha(ahora),
                     "fuentes": {f.fuente: _resultado_fuente(f) for f in fuentes},
-                    "nuevos": len(consolidacion.nuevos),
+                    "nuevos": len(resumen.nuevos),
                     "cambios": len(consolidacion.cambios),
                     "tocados": len(consolidacion.tocados),
                     "no_listados": len(no_listados),
@@ -435,7 +449,8 @@ def actualizar(
                 },
             )
 
-        resumen.notificaciones_creadas = _contar_notificaciones(conn) - notifs_antes
+        # Por clave y no por cantidad: unir repetidos también borra notificaciones.
+        resumen.notificaciones_creadas = len(_claves_notificaciones(conn) - notifs_antes)
         if dry_run:
             resumen.telegram = "no enviado (dry-run)"
         elif settings.telegram_diferir:

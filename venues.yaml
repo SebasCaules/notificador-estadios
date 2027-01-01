@@ -59,6 +59,7 @@ venues:
     dedup:
       umbral_similitud: 80
       tolerancia_dias: 0      # 0 = mismo día local; no fusiona noches consecutivas
+      tolerancia_dias_partido: 3  # solo partidos: mismo rival a esta distancia o menos = el mismo
 
     noticias:
       dias: 14

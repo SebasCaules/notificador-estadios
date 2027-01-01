@@ -49,6 +49,7 @@ class ClimaConfig(BaseModel):
 class DedupConfig(BaseModel):
     umbral_similitud: int = 80
     tolerancia_dias: int = 0
+    tolerancia_dias_partido: int = 3  # solo partidos, entre los mismos equipos
 
 
 class NoticiasConfig(BaseModel):
